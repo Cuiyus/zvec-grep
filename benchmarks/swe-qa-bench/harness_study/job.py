@@ -116,10 +116,14 @@ def trial(harness, model, task, trial_num, tag, network, bridge, out, pilot=Fals
             "adopted":any(c["outcome"] in ("hits","no_matches") for c in calls)}
     if (out/"agent.json").exists():
         report.update(json.loads((out/"agent.json").read_text()))
-    error=gate_error
+    error = gate_error
+    if "provider_http_401" in metrics["errors"] or "provider_http_403" in metrics["errors"]:
+        error = "model provider rejected access"
     report["mcp_catalog_verified"] = NAME in report.get("setup_catalog", [])
     if not error and (not answer or not report["mcp_catalog_verified"] or metrics["request_models"]!=[model] or not metrics["response_models"]):
         error="incomplete answer, catalog, or provider model evidence"
+    if not error and any(m.casefold() != model.casefold() for m in metrics["response_models"]):
+        error = "provider returned an unverified model ID"
     if not error and not metrics["usage_complete"]:
         error="provider usage incomplete"
     if not error and pilot and (not report["adopted"] or task["marker"] not in answer):

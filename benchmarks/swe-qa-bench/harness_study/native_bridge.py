@@ -39,6 +39,7 @@ def chat_call(call_id, name, arguments):
 
 def claude_chat(request):
     messages = []
+    referenced_tools = set()
     if request.get("system"):
         messages.append({"role": "system", "content": text_content(request["system"])})
     for message in request["messages"]:
@@ -58,11 +59,23 @@ def claude_chat(request):
                     chat_call(block["id"], block["name"], json.dumps(block["input"]))
                 )
             elif kind == "tool_result":
+                # Claude's native ToolSearch returns references, with the newly
+                # unlocked schemas in the same request's deferred tool catalog.
+                content = block.get("content", "")
+                if isinstance(content, list):
+                    blocks = []
+                    for item in content:
+                        if item.get("type") == "tool_reference":
+                            referenced_tools.add(item["tool_name"])
+                            blocks.append({"type": "text", "text": json.dumps(item)})
+                        else:
+                            blocks.append(item)
+                    content = blocks
                 messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": block["tool_use_id"],
-                        "content": text_content(block.get("content", "")),
+                        "content": text_content(content),
                     }
                 )
             else:
@@ -77,6 +90,7 @@ def claude_chat(request):
     tools = [
         chat_tool(t["name"], t.get("description", ""), t["input_schema"])
         for t in request.get("tools", [])
+        if not t.get("defer_loading") or t["name"] in referenced_tools
     ]
     return messages, tools, {}
 

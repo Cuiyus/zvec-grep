@@ -55,15 +55,16 @@ def main():
             catalog = setup_catalog()
             with MCPRecorder(7999, trace) as recorder:
                 start = time.monotonic()
-                answer = adapter.run(model, prompt, workspace, trace, api_base, recorder.url)
-                elapsed = time.monotonic() - start
-                if not isinstance(answer, str) or not answer.strip():
-                    raise ValueError("client returned no answer")
-                (trace / "answer.txt").write_text(answer)
-                (trace / "agent.json").write_text(json.dumps({
-                    "agent_seconds": elapsed, "harness": harness, "version": adapter.VERSION, "model": model,
-                    "mcp_events": len(recorder.events), "setup_catalog": catalog,
-                }))
+                info = {"harness": harness, "version": adapter.VERSION, "model": model, "setup_catalog": catalog}
+                (trace / "agent.json").write_text(json.dumps(info))
+                try:
+                    answer = adapter.run(model, prompt, workspace, trace, api_base, recorder.url)
+                    if not isinstance(answer, str) or not answer.strip():
+                        raise ValueError("client returned no answer")
+                    (trace / "answer.txt").write_text(answer)
+                finally:
+                    info.update(agent_seconds=time.monotonic() - start, mcp_events=len(recorder.events))
+                    (trace / "agent.json").write_text(json.dumps(info))
         finally:
             relay.terminate()
             relay.wait(timeout=5)
