@@ -1,15 +1,34 @@
 """Launch one real client against an indexed repository in a fresh trial container."""
 import importlib
 import json
-import os
 import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 from harness_study.mcp_trace import MCPRecorder
+
+def setup_catalog():
+    protocol = "2026-07-28"
+    data = {"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+            "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": protocol,
+                              "io.modelcontextprotocol/clientInfo": {"name": "sweqa-setup", "version": "1"},
+                              "io.modelcontextprotocol/clientCapabilities": {}}}}
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+               "MCP-Protocol-Version": protocol, "Mcp-Method": "tools/list"}
+    req = Request("http://127.0.0.1:7999/mcp", data=json.dumps(data).encode(), headers=headers)
+    with urlopen(req, timeout=20) as response:
+        data = response.read().decode().strip()
+    if not data.startswith("{"):
+        data = next(line[5:].strip() for line in data.splitlines() if line.startswith("data:"))
+    names = [tool["name"] for tool in json.loads(data)["result"]["tools"]]
+    if "zvec_grep_search" not in names:
+        raise RuntimeError("search missing from live zg catalog")
+    return names
+
 
 def main():
     harness, model, api_base = sys.argv[1:]
@@ -33,6 +52,7 @@ def main():
                     time.sleep(.2)
             else:
                 raise RuntimeError("zg MCP did not start")
+            catalog = setup_catalog()
             with MCPRecorder(7999, trace) as recorder:
                 start = time.monotonic()
                 answer = adapter.run(model, prompt, workspace, trace, api_base, recorder.url)
@@ -42,7 +62,7 @@ def main():
                 (trace / "answer.txt").write_text(answer)
                 (trace / "agent.json").write_text(json.dumps({
                     "agent_seconds": elapsed, "harness": harness, "version": adapter.VERSION, "model": model,
-                    "mcp_events": len(recorder.events),
+                    "mcp_events": len(recorder.events), "setup_catalog": catalog,
                 }))
         finally:
             relay.terminate()

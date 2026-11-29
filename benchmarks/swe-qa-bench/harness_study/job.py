@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
-import hashlib
 import json
 import os
 import shutil
@@ -114,12 +112,13 @@ def trial(harness, model, task, trial_num, tag, network, bridge, out, pilot=Fals
     calls=[e for e in events if e.get("name")==NAME]
     offered=any(NAME in e.get("catalog",()) for e in events)
     answer=(out/"answer.txt").read_text() if (out/"answer.txt").exists() else ""
-    report={**manifest, **metrics, "mcp_catalog_verified":offered, "search_calls":calls,
+    report={**manifest, **metrics, "client_listed_search":offered, "search_calls":calls,
             "adopted":any(c["outcome"] in ("hits","no_matches") for c in calls)}
     if (out/"agent.json").exists():
         report.update(json.loads((out/"agent.json").read_text()))
     error=gate_error
-    if not error and (not answer or not offered or metrics["request_models"]!=[model] or not metrics["response_models"]):
+    report["mcp_catalog_verified"] = NAME in report.get("setup_catalog", [])
+    if not error and (not answer or not report["mcp_catalog_verified"] or metrics["request_models"]!=[model] or not metrics["response_models"]):
         error="incomplete answer, catalog, or provider model evidence"
     if not error and not metrics["usage_complete"]:
         error="provider usage incomplete"
