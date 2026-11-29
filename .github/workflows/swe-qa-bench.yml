@@ -33,7 +33,6 @@ on:
 permissions: {}
 env:
   PYTHONPATH: ${{ github.workspace }}/benchmarks/swe-qa-bench
-  SWE_QA_MODEL_BASE_URL: ${{ vars.SWE_QA_MODEL_BASE_URL }}
   HARNESS: ${{ inputs.harness }}
 jobs:
   plan:
@@ -143,20 +142,22 @@ jobs:
         run: zstd -dc "$RUNNER_TEMP/image/client.tar.zst" | docker load
       - name: Execute and grade trials
         env:
-          GLM_API_KEY: ${{ secrets.GLM_API_KEY }}
+          GLM_BASE_URL: https://ws-kscp58arcjkb10fm.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
+          GLM_API_KEY: ${{ secrets.SWE_QA_HARNESS_STUDY_API_KEY }}
           STAGE: ${{ inputs.stage }}
           MODEL: ${{ matrix.model }}
           SHARD: ${{ matrix.shard }}
           TASKS: ${{ inputs.tasks }}
           TRIALS: ${{ inputs.trials }}
         run: |
+          : "${GLM_API_KEY:?SWE_QA_HARNESS_STUDY_API_KEY is required}"
           uv run --project benchmarks/swe-qa-bench --frozen python -m harness_study.job "$STAGE" "$HARNESS" \
             --model "$MODEL" --shard "$SHARD" --tasks "$TASKS" --trials "$TRIALS" --out "$RUNNER_TEMP/evidence"
       - name: Check artifacts for secrets
         if: always()
         id: scan
         env:
-          GLM_API_KEY: ${{ secrets.GLM_API_KEY }}
+          GLM_API_KEY: ${{ secrets.SWE_QA_HARNESS_STUDY_API_KEY }}
         run: |
           if [[ -d "$RUNNER_TEMP/evidence" ]]; then
             uv run --project benchmarks/swe-qa-bench --frozen python -m zg_bench.ci.secret_scan --secret-env GLM_API_KEY --root "$RUNNER_TEMP/evidence"
