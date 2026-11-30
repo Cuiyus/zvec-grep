@@ -1,0 +1,19 @@
+ARG SOURCE_TAG
+FROM ${SOURCE_TAG}
+ARG SOURCE_IMAGE
+ARG SOURCE_RUN
+LABEL org.zvec.study.source-image="${SOURCE_IMAGE}" org.zvec.study.source-run="${SOURCE_RUN}"
+
+USER root
+# Remove only the candidate package and its global bin link. Keep all native client files.
+RUN set -eu; \
+    package="$(npm root -g)/@zvec/zvec-grep"; \
+    binary="$(command -v zg)"; \
+    test "$(readlink -f "$binary")" = "$(readlink -f "$package")/bin/zg"; \
+    rm -r -- "$package"; \
+    rm -- "$binary"; \
+    test ! -e "$package"
+COPY *.py /opt/harness_study/
+USER study
+WORKDIR /app
+RUN ! command -v zg && test ! -e "$(npm root -g)/@zvec/zvec-grep"

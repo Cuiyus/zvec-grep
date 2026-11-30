@@ -34,6 +34,42 @@ The benchmark inputs are locked in this directory:
 The validation command below checks the locked selection, repository commits,
 hashes, and reference isolation before model-backed runs.
 
+## Five native harnesses with and without zg
+
+The fork branch `dev/sweqa-five-harness-baseline` runs the native-tool Baseline for
+the zg E2E study at `99c7d6951`. Both arms use the same repository commits and
+questions from `selection.json`, excluding `astropy:38` to match the 19-task zg
+cohort. Each client runs GLM-5.2, Qwen3.7 Max, Qwen3.8 Max and Qwen4 Max three
+times per question. The pinned clients are Qwen Code 0.29.0, Codex 0.172.0,
+Claude Code 2.1.332, DeepSeek Harness 0.2.2-rc.5 and Pi 1.7.0.
+
+The Baseline derives each client image from the original zg pilot image, removes
+the zg package, and copies the task repository without building an index. The
+model sees its native tools. Both arms use the same model endpoint, sampling,
+isolated gateway, question, reference, self-judge rubric and 1,820-second
+trial limit. Pilot runs check that each client can retrieve a random marker
+from a file. Full runs present only the original question.
+
+For a given model and client, compare the same question and repetition in
+both arms. Compute mean self-score (out of 100), provider-reported agent input
+tokens and agent elapsed seconds over jointly scored pairs. Report completion
+and zg use across all 57 scheduled slots. Keep incomplete and timed-out trials
+in the record and exclude their missing values from paired means. Judge tokens
+and time are separate. A successful zg search may return hits or no matches.
+
+Run a pilot for each client, then supply its successful run ID to the full
+workflow. For example, on the fork:
+
+```sh
+gh workflow run swe-qa-bench.yml -R Cuiyus/zvec-grep --ref dev/sweqa-five-harness-baseline -f stage=pilot -f harness=pi
+gh workflow run swe-qa-bench.yml -R Cuiyus/zvec-grep --ref dev/sweqa-five-harness-baseline -f stage=full -f harness=pi -f image_run=BASELINE_PI_PILOT_RUN_ID
+gh run download BASELINE_FULL_RUN_ID -R Cuiyus/zvec-grep --pattern 'baseline-full-*'
+```
+
+Trial artifacts contain the question, native trace, gateway usage, answer or
+failure, and judge report. Original zg run IDs in client order are
+`46269010831`, `46269007800`, `46268953589`, `46269122554` and `46268950283`.
+
 ## Published protocol
 
 - **Coverage:** 20 retrieval-intensive tasks spanning What, Where, How, and

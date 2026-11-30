@@ -18,7 +18,7 @@ def install():
 
 
 def run(model: str, prompt: str, workspace: Path, trace_dir: Path,
-        base_url: str, mcp_url: str) -> str:
+        base_url: str, mcp_url: str | None) -> str:
     trace_dir.mkdir(parents=True, exist_ok=True)
     route = {"apiKeyEnv": "STUDY_DEEPSEEK_KEY", "api": "openai-completions",
              "baseURL": base_url,
@@ -29,10 +29,11 @@ def run(model: str, prompt: str, workspace: Path, trace_dir: Path,
     patch = [
         {"id": "llm-pi-ai", "config": {"providers": {"study": route}}},
         {"id": "agent-default-model", "config": {"provider": "study", "model": model}},
-        {"insert": [{"id": "mcp-zg", "name": "@deepseek-ai/dsh-mcp-client",
-                     "config": {"serverName": "zg", "transport": "streamable-http",
-                                "url": mcp_url, "failOnStartupError": True}}]},
     ]
+    if mcp_url is not None:
+        patch.append({"insert": [{"id": "mcp-zg", "name": "@deepseek-ai/dsh-mcp-client",
+                                  "config": {"serverName": "zg", "transport": "streamable-http",
+                                             "url": mcp_url, "failOnStartupError": True}}]})
     with tempfile.TemporaryDirectory(prefix="dsh-study-") as temp:
         overlay = Path(temp) / "study.yml"
         overlay.write_text(json.dumps(patch))

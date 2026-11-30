@@ -23,7 +23,7 @@ def run(
     workspace: Path,
     trace_dir: Path,
     base_url: str,
-    mcp_url: str,
+    mcp_url: str | None,
 ) -> str:
     trace_dir.mkdir(parents=True, exist_ok=True)
     with (
@@ -32,7 +32,7 @@ def run(
     ):
         codex_home = Path(home) / ".codex"
         codex_home.mkdir()
-        (codex_home / "config.toml").write_text(f"""
+        config = f"""
 model_provider = "study"
 model = {json.dumps(model)}
 web_search = "disabled"
@@ -42,13 +42,17 @@ base_url = {json.dumps(endpoint + "/v1")}
 wire_api = "responses"
 supports_websockets = false
 env_key = "STUDY_LOCAL_KEY"
+[projects.{json.dumps(str(workspace))}]
+trust_level = "trusted"
+"""
+        if mcp_url is not None:
+            config += f"""
 [mcp_servers.zg]
 url = {json.dumps(mcp_url)}
 startup_timeout_sec = 30
 tool_timeout_sec = 180
-[projects.{json.dumps(str(workspace))}]
-trust_level = "trusted"
-""")
+"""
+        (codex_home / "config.toml").write_text(config)
         env = {
             "HOME": home,
             "CODEX_HOME": str(codex_home),

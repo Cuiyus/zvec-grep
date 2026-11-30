@@ -15,7 +15,7 @@ def install():
     subprocess.run(["npm", "install", "--global", f"@qwen-code/qwen-code@{VERSION}"], check=True)
 
 
-def run(model: str, prompt: str, workspace: Path, trace_dir: Path, base_url: str, mcp_url: str) -> str:
+def run(model: str, prompt: str, workspace: Path, trace_dir: Path, base_url: str, mcp_url: str | None) -> str:
     trace_dir.mkdir(parents=True, exist_ok=True)
     events = trace_dir / "qwen.jsonl"
     settings = {
@@ -24,9 +24,12 @@ def run(model: str, prompt: str, workspace: Path, trace_dir: Path, base_url: str
         "modelProviders": {
             "openai": [{"id": model, "name": model, "baseUrl": base_url, "envKey": "OPENAI_API_KEY"}]
         },
-        "mcpServers": {"zg": {"httpUrl": mcp_url, "trust": True}},
         "telemetry": {"enabled": False},
     }
+    if mcp_url is not None:
+        settings["mcpServers"] = {"zg": {"httpUrl": mcp_url, "trust": True}}
+    else:
+        settings["mcp"] = {"allowed": []}
     with tempfile.TemporaryDirectory(prefix="qwen-study-") as home:
         config = Path(home) / ".qwen"
         config.mkdir()

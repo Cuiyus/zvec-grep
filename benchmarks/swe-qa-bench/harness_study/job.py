@@ -52,7 +52,7 @@ def build_client(harness, package_dir):
             "-t", image(harness), str(build))
 
 
-def build_task(harness, task, tmp):
+def build_task(harness, task, tmp, *, baseline=False):
     source = tmp / "source"
     source.mkdir()
     if task.get("repository"):
@@ -63,10 +63,12 @@ def build_task(harness, task, tmp):
     else:
         (source / "lookup.py").write_text("def benchmark_index_marker():\n    return " + repr(task["marker"]) + "\n")
         cmd("git","init","-q",str(source))
-    shutil.copy2(DATA / "index.ignore", source / ".zg-bench-index.ignore")
-    (tmp / "Dockerfile").write_text(f"FROM {image(harness)}\nCOPY --chown=study:study source/ /app/\n"
-        "RUN zg --index --embedding local/potion-code-16m-v2 --ignore-file .zg-bench-index.ignore"
-        " && zg --status --check-ready\n")
+    dockerfile = f"FROM {image(harness)}\nCOPY --chown=study:study source/ /app/\n"
+    if not baseline:
+        shutil.copy2(DATA / "index.ignore", source / ".zg-bench-index.ignore")
+        dockerfile += ("RUN zg --index --embedding local/potion-code-16m-v2 --ignore-file .zg-bench-index.ignore"
+                       " && zg --status --check-ready\n")
+    (tmp / "Dockerfile").write_text(dockerfile)
     tag = f"study-task-{task['task_slug']}"
     cmd("docker","build","-t",tag, str(tmp))
     return tag
@@ -86,7 +88,7 @@ def search_events(path):
     return [json.loads(line) for line in path.read_text().splitlines() if line]
 
 
-def trial(harness, model, task, trial_num, tag, network, bridge, out, pilot=False):
+def trial(harness, model, task, trial_num, tag, network, bridge, out, pilot=False, *, baseline=False):
     # A fresh container gives each trial a clean HOME, client session and writable repository.
     out.mkdir(parents=True, exist_ok=True)
     out.chmod(0o777)
@@ -96,12 +98,23 @@ def trial(harness, model, task, trial_num, tag, network, bridge, out, pilot=Fals
     manifest = dict(harness=harness, model=model, task=task["task_slug"], trial=trial_num,
                     candidate=CANDIDATE, code=os.environ.get("GITHUB_SHA"), run=os.environ.get("GITHUB_RUN_ID"),
                     attempt=os.environ.get("GITHUB_RUN_ATTEMPT"), image=get("docker","image","inspect",image(harness),"--format","{{.Id}}"))
+    if baseline:
+        manifest.update(
+            profile="baseline",
+            source_image=get("docker", "image", "inspect", image(harness), "--format",
+                             '{{index .Config.Labels "org.zvec.study.source-image"}}'),
+            repository_url=task.get("repository_url"),
+            repository_commit=task.get("repository_commit"),
+        )
+        if pilot:
+            manifest["pilot_marker"] = task["marker"]
+    profile_args = ["baseline"] if baseline else []
     gate_error = None
     with Gateway(model, runtime.configuration.base_url, runtime.api_key, out, bind_host=bridge) as gate:
         try:
             with (out/"client.log").open("w") as log:
                 cmd("docker","run","--name",name,"--init","--network",network,"-v",str(out.resolve())+":/out",
-                    tag,"python","-m","harness_study.inside",harness,model,gate.base_url,
+                    tag,"python","-m","harness_study.inside",harness,model,gate.base_url,*profile_args,
                     timeout=600 if pilot else 1820, stdout=log, stderr=subprocess.STDOUT)
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as e:
             gate_error=type(e).__name__
@@ -120,14 +133,30 @@ def trial(harness, model, task, trial_num, tag, network, bridge, out, pilot=Fals
     if "provider_http_401" in metrics["errors"] or "provider_http_403" in metrics["errors"]:
         error = "model provider rejected access"
     report["mcp_catalog_verified"] = NAME in report.get("setup_catalog", [])
-    if not error and (not answer or not report["mcp_catalog_verified"] or metrics["request_models"]!=[model] or not metrics["response_models"]):
+    if baseline:
+        observed_tools = metrics["tools_advertised"] + [c["name"] for c in metrics["tool_calls"]]
+        zg_tools = [name for name in observed_tools if "zvec_grep" in name.lower() or "mcp__zg" in name.lower()]
+        report["baseline_verified"] = (
+            report.get("zg_cli_absent") is True and report.get("zg_index_absent") is True
+            and report.get("setup_catalog") == [] and report.get("mcp_events") == 0
+            and not events and not zg_tools
+        )
+        setup_verified = report["baseline_verified"]
+    else:
+        setup_verified = report["mcp_catalog_verified"]
+    if not error and (not answer or not setup_verified or metrics["request_models"]!=[model] or not metrics["response_models"]):
         error="incomplete answer, catalog, or provider model evidence"
     if not error and any(m.casefold() != model.casefold() for m in metrics["response_models"]):
         error = "provider returned an unverified model ID"
     if not error and not metrics["usage_complete"]:
         error="provider usage incomplete"
-    if not error and pilot and (not report["adopted"] or task["marker"] not in answer):
-        error="pilot did not return the indexed marker via a successful zg search"
+    if not error and pilot:
+        if task["marker"] not in answer:
+            error = "pilot did not return the repository marker"
+        elif baseline and not metrics["tool_calls"]:
+            error = "baseline pilot did not call a native tool"
+        elif not baseline and not report["adopted"]:
+            error = "pilot did not make a successful zg search"
     report["error"]=error
     write(out/"report.json",report)
     if error:
@@ -154,13 +183,19 @@ def main():
     ap.add_argument("--model",choices=MODELS);ap.add_argument("--package-dir",type=Path)
     ap.add_argument("--shard",type=int,default=0);ap.add_argument("--tasks",default="");ap.add_argument("--trials",default="1,2,3")
     ap.add_argument("--out",type=Path,default=Path("output"))
+    ap.add_argument("--baseline", action="store_true", help="Run the native client without zg")
     args=ap.parse_args()
     if args.mode=="build":
         build_client(args.harness,args.package_dir)
         return
     pilot=args.mode=="pilot"
     models=(args.model,) if args.model else MODELS
-    tasks=TASKS[args.shard::4]
+    if args.baseline:
+        if not 0 <= args.shard < len(TASKS):
+            ap.error("baseline shard is the zero-based task index")
+        tasks = [TASKS[args.shard]]
+    else:
+        tasks = TASKS[args.shard::4]
     if args.tasks:
         slugs=args.tasks.split(",")
         tasks=[t for t in TASKS if t["task_slug"] in slugs]
@@ -169,7 +204,11 @@ def main():
     assert len(numbers)==len(set(numbers)) and set(numbers)<={1,2,3}
     if pilot:
         marker="zg-verified-"+uuid.uuid4().hex[:12]
-        tasks=[dict(task_slug="pilot",marker=marker,question="Use the available zg MCP search tool to look up benchmark_index_marker in the indexed repository. Return the exact string that this function returns.")]
+        question = ("Use the available native tools to find benchmark_index_marker in the repository. "
+                    "Return the exact string that this function returns.") if args.baseline else (
+                    "Use the available zg MCP search tool to look up benchmark_index_marker in the indexed repository. "
+                    "Return the exact string that this function returns.")
+        tasks = [dict(task_slug="pilot", marker=marker, question=question)]
         numbers=[1]
     failures=[]
     network="sweqa-"+uuid.uuid4().hex[:10]
@@ -178,12 +217,12 @@ def main():
         bridge=get("docker","network","inspect","-f","{{(index .IPAM.Config 0).Gateway}}",network)
         for task in tasks:
             with tempfile.TemporaryDirectory() as temp:
-                tag=build_task(args.harness,task,Path(temp))
+                tag=build_task(args.harness,task,Path(temp),baseline=args.baseline)
             try:
                 for model in models:
                     for num in numbers:
                         out=args.out / model / task["task_slug"] / str(num)
-                        if not trial(args.harness,model,task,num,tag,network,bridge,out,pilot):
+                        if not trial(args.harness,model,task,num,tag,network,bridge,out,pilot,baseline=args.baseline):
                             failures.append((model,task["task_slug"],num))
             finally:
                 cmd("docker","image","rm",tag)

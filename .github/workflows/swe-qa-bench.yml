@@ -1,10 +1,10 @@
 name: SWE-QA Bench
-run-name: 'Harness study / ${{ inputs.stage }} / ${{ inputs.harness }} / ${{ inputs.model || inputs.tasks || inputs.shards }}'
+run-name: 'Baseline study / ${{ inputs.stage }} / ${{ inputs.harness }} / ${{ inputs.model || inputs.tasks || inputs.shards }}'
 on:
   workflow_dispatch:
     inputs:
       stage:
-        description: Validate real clients or execute the fixed 19 tasks
+        description: Validate native clients or execute the fixed 19 tasks without zg
         type: choice
         options: [pilot, full]
         required: true
@@ -14,7 +14,7 @@ on:
         options: [qwen, codex, claude, deepseek, pi]
         required: true
       image_run:
-        description: Passed pilot run for this exact harness and study revision
+        description: Passed baseline pilot run for this exact harness and study revision
         type: string
       model:
         description: Restrict to one model (empty selects all four)
@@ -27,9 +27,9 @@ on:
         type: string
         default: '1,2,3'
       shards:
-        description: Shard indexes (each task belongs to one of four shards)
+        description: Task indexes from 0 to 18 (all, 0-5, or 0,2,4)
         type: string
-        default: '0,1,2,3'
+        default: 'all'
 permissions: {}
 env:
   PYTHONPATH: ${{ github.workspace }}/benchmarks/swe-qa-bench
@@ -40,6 +40,8 @@ jobs:
     permissions: {contents: read, actions: read}
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      source_run: ${{ steps.plan.outputs.source_run }}
+      source_image: ${{ steps.plan.outputs.source_image }}
     steps:
       - &authorize
         name: Verify benchmark authorization
@@ -51,35 +53,98 @@ jobs:
             role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$actor/permission" --jq .role_name)
             case "$role" in admin|maintain) ;; *) exit 1 ;; esac
           done
+      - &checkout
+        uses: actions/checkout@v6
+        with: {persist-credentials: false}
       - id: plan
         env:
           STAGE: ${{ inputs.stage }}
           ONE_MODEL: ${{ inputs.model }}
           SHARDS: ${{ inputs.shards }}
           TASKS: ${{ inputs.tasks }}
+          TRIALS: ${{ inputs.trials }}
           IMAGE_RUN: ${{ inputs.image_run }}
           GH_TOKEN: ${{ github.token }}
         run: |
           python - <<'PY'
-          import json, os, subprocess
-          e=os.environ
-          models=['glm-5.2','qwen3.7-max','qwen3.8-max','qwen4-max']
-          if e['ONE_MODEL']:
-              assert e['ONE_MODEL'] in models
-              models=[e['ONE_MODEL']]
-          if e['STAGE']=='full':
-              assert e['IMAGE_RUN'].isdecimal()
-              r=json.loads(subprocess.check_output(['gh','api',f"repos/{e['GITHUB_REPOSITORY']}/actions/runs/{e['IMAGE_RUN']}"]))
-              assert r['head_sha']==e['GITHUB_SHA'] and r['conclusion']=='success'
-              assert r['display_title'].startswith('Harness study / pilot / '+e['HARNESS']+' / ')
-              shards=[int(x) for x in e['SHARDS'].split(',')]
-              assert set(shards)<={0,1,2,3} and len(set(shards))==len(shards)
-              if e['TASKS']: shards=[0]
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          env = os.environ
+          harness = env['HARNESS']
+          source_sha = '99c7d695189320b0fdeca64ce3d464f3ff52fca4'
+          # Immutable original pilot run, client artifact ID, and image ID recorded by its trials.
+          sources = {
+              'qwen': (46268685404, 15313565564, 'sha256:4aa078875e44febdca1466582b69d6a5b98a7f6f28eb91e2bbc22b4a9a243f72'),
+              'codex': (46268688753, 15313795383, 'sha256:3ee869668b392b9111eb89fc56c2ad8b77dac099029a4bf94a32e27ab30e968a'),
+              'claude': (46268692685, 15313835148, 'sha256:42dcd48a6ff6069dccaa5a358a93f6e4b0cbb9dcff694cf814a2fc0842965a56'),
+              'deepseek': (46268696404, 15313266335, 'sha256:bb96d70780d10c18205938605a1cac1fff57da3860633416edd073ab9e49efc0'),
+              'pi': (46268699717, 15312843352, 'sha256:407ff0206c6d46f586dd3a7eb3e8b09d312c38f263477d95785fb8cf1a3a3fac'),
+          }
+          source_run, source_artifact, source_image = sources[harness]
+
+          def api(path):
+              return json.loads(subprocess.check_output(['gh', 'api', f"repos/{env['GITHUB_REPOSITORY']}/actions/{path}"]))
+
+          def require_pilot(run_id, sha, title):
+              run = api(f'runs/{run_id}')
+              if (run['head_sha'] != sha or run['conclusion'] != 'success'
+                  or run['path'] != '.github/workflows/swe-qa-bench.yml' or run['event'] != 'workflow_dispatch'
+                  or not run['display_title'].startswith(f'{title} / pilot / {harness} / ')):
+                  raise ValueError(f'Run {run_id} is not a successful {title} pilot for {harness} at {sha}')
+
+          models = ['qwen3.8-max', 'glm-5.2', 'qwen3.7-max', 'qwen4-max']
+          if env['ONE_MODEL']:
+              if env['ONE_MODEL'] not in models:
+                  raise ValueError('Unknown model')
+              models = [env['ONE_MODEL']]
+          trials = env['TRIALS'].split(',')
+          if not set(trials) <= {'1', '2', '3'} or len(set(trials)) != len(trials):
+              raise ValueError('trials must contain distinct values from 1,2,3')
+
+          shard_input = env['SHARDS'] or 'all'
+          if env['STAGE'] == 'pilot':
+              if env['ONE_MODEL'] or env['TASKS'] or env['IMAGE_RUN'] or shard_input != 'all':
+                  raise ValueError('A baseline pilot builds its client and checks all four models')
+              require_pilot(source_run, source_sha, 'Harness study')
+              artifact = api(f'artifacts/{source_artifact}')
+              if (artifact['expired'] or artifact['name'] != f'client-{harness}'
+                  or artifact['workflow_run']['id'] != source_run):
+                  raise ValueError('Expected source client archive is unavailable')
+              shards = [0]
+          elif env['STAGE'] == 'full':
+              if not env['IMAGE_RUN'].isdecimal():
+                  raise ValueError('image_run must identify a successful baseline pilot')
+              require_pilot(env['IMAGE_RUN'], env['GITHUB_SHA'], 'Baseline study')
+              selection = json.loads(Path('benchmarks/swe-qa-bench/zg_bench/swe_qa/data/selection.json').read_text())
+              slugs = [t['task_slug'] for t in selection['tasks'] if t['task_id'] != 'astropy:38']
+              if len(slugs) != 19 or len(set(slugs)) != 19:
+                  raise ValueError('Expected 19 distinct study tasks')
+              if env['TASKS']:
+                  if shard_input != 'all':
+                      raise ValueError('Select task slugs or shard indexes')
+                  shards = [slugs.index(slug.strip()) for slug in env['TASKS'].split(',')]
+              elif shard_input == 'all':
+                  shards = list(range(len(slugs)))
+              else:
+                  shards = []
+                  for part in shard_input.split(','):
+                      start, dash, stop = part.strip().partition('-')
+                      first, last = int(start), int(stop) if dash else int(start)
+                      if not 0 <= first <= last < len(slugs):
+                          raise ValueError(f'Invalid shard range: {part}')
+                      shards.extend(range(first, last + 1))
+              if len(shards) != len(set(shards)):
+                  raise ValueError('Duplicate tasks in matrix')
           else:
-              assert not e['ONE_MODEL'] and not e['TASKS']
-              shards=[0]
-          with open(e['GITHUB_OUTPUT'],'a') as f:
-              print('matrix='+json.dumps(dict(model=models,shard=shards)),file=f)
+              raise ValueError('Unknown study stage')
+
+          with open(env['GITHUB_OUTPUT'], 'a') as out:
+              print('matrix=' + json.dumps({'model': models, 'shard': shards}), file=out)
+              print(f'source_run={source_run}', file=out)
+              print(f'source_image={source_image}', file=out)
           PY
   image:
     if: inputs.stage == 'pilot'
@@ -89,29 +154,36 @@ jobs:
     permissions: {actions: read, contents: read}
     steps:
       - *authorize
-      - &checkout
-        uses: actions/checkout@v6
-        with: {persist-credentials: false}
+      - *checkout
       - uses: actions/download-artifact@v8
         with:
           github-token: ${{ github.token }}
-          run-id: '45868823923'
-          name: swe-qa-rust-candidate-45868823923
-          path: ${{ runner.temp }}/candidate
-      - name: Build versioned client and verify zg candidate
+          run-id: ${{ needs.plan.outputs.source_run }}
+          name: client-${{ inputs.harness }}
+          path: ${{ runner.temp }}/source
+      - name: Remove zg from the original measured client image
+        env:
+          SOURCE_RUN: ${{ needs.plan.outputs.source_run }}
+          EXPECTED_IMAGE: ${{ needs.plan.outputs.source_image }}
+        shell: bash
         run: |
-          node benchmarks/shared/rust-package-cache.mjs verify --directory "$RUNNER_TEMP/candidate" --commit 583836e3058d80f447eb8bcd7d3336c9790b7d2c
-          mkdir -p "$RUNNER_TEMP/context"
-          cp "$RUNNER_TEMP/candidate/candidate.tgz" "$RUNNER_TEMP/context/"
-          cp -R benchmarks/swe-qa-bench/harness_study "$RUNNER_TEMP/context/"
-          docker build --build-arg "HARNESS=$HARNESS" -f "$RUNNER_TEMP/context/harness_study/Dockerfile" -t "harness-study-$HARNESS" "$RUNNER_TEMP/context"
-          docker save "harness-study-$HARNESS" | zstd -T2 -3 -o "$RUNNER_TEMP/client.tar.zst"
+          set -u
+          tag="harness-study-$HARNESS"
+          zstd -dc "$RUNNER_TEMP/source/client.tar.zst" | docker load
+          source_image=$(docker image inspect "$tag" --format '{{.Id}}')
+          [[ "$source_image" == "$EXPECTED_IMAGE" ]]
+          docker tag "$source_image" "$tag:zg-pilot"
+          study=benchmarks/swe-qa-bench/harness_study
+          docker build --network=none --pull=false --build-arg "SOURCE_TAG=$tag:zg-pilot" \
+            --build-arg "SOURCE_IMAGE=$source_image" --build-arg "SOURCE_RUN=$SOURCE_RUN" \
+            -f "$study/Dockerfile.baseline" -t "$tag" "$study"
+          docker save "$tag:latest" | zstd -T2 -3 -o "$RUNNER_TEMP/client.tar.zst"
       - uses: actions/upload-artifact@v7
         with:
-          name: client-${{ inputs.harness }}
+          name: baseline-client-${{ inputs.harness }}
           path: ${{ runner.temp }}/client.tar.zst
           compression-level: 0
-          retention-days: 5
+          retention-days: 14
   measure:
     needs: [plan, image]
     if: always() && needs.plan.result == 'success' && (needs.image.result == 'success' || inputs.stage == 'full')
@@ -136,23 +208,32 @@ jobs:
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.image_run || github.run_id }}
-          name: client-${{ inputs.harness }}
+          name: baseline-client-${{ inputs.harness }}
           path: ${{ runner.temp }}/image
-      - name: Load same client image used in the pilot
-        run: zstd -dc "$RUNNER_TEMP/image/client.tar.zst" | docker load
+      - name: Load baseline pilot image and verify its source
+        env:
+          EXPECTED_IMAGE: ${{ needs.plan.outputs.source_image }}
+          SOURCE_RUN: ${{ needs.plan.outputs.source_run }}
+        shell: bash
+        run: |
+          zstd -dc "$RUNNER_TEMP/image/client.tar.zst" | docker load
+          tag="harness-study-$HARNESS"
+          [[ "$(docker image inspect "$tag" --format '{{index .Config.Labels "org.zvec.study.source-image"}}')" == "$EXPECTED_IMAGE" ]]
+          [[ "$(docker image inspect "$tag" --format '{{index .Config.Labels "org.zvec.study.source-run"}}')" == "$SOURCE_RUN" ]]
       - name: Execute and grade trials
+        # Leave runner time to scan and upload any completed reports after a stalled scorer.
+        timeout-minutes: 275
         env:
           GLM_BASE_URL: https://ws-kscp58arcjkb10fm.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
           GLM_API_KEY: ${{ secrets.SWE_QA_HARNESS_STUDY_API_KEY }}
           STAGE: ${{ inputs.stage }}
           MODEL: ${{ matrix.model }}
           SHARD: ${{ matrix.shard }}
-          TASKS: ${{ inputs.tasks }}
           TRIALS: ${{ inputs.trials }}
         run: |
           : "${GLM_API_KEY:?SWE_QA_HARNESS_STUDY_API_KEY is required}"
           uv run --project benchmarks/swe-qa-bench --frozen python -m harness_study.job "$STAGE" "$HARNESS" \
-            --model "$MODEL" --shard "$SHARD" --tasks "$TASKS" --trials "$TRIALS" --out "$RUNNER_TEMP/evidence"
+            --baseline --model "$MODEL" --shard "$SHARD" --trials "$TRIALS" --out "$RUNNER_TEMP/evidence"
       - name: Check artifacts for secrets
         if: always()
         id: scan
@@ -165,7 +246,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always() && steps.scan.outcome == 'success'
         with:
-          name: study-${{ inputs.stage }}-${{ inputs.harness }}-${{ matrix.model }}-${{ matrix.shard }}-${{ github.run_attempt }}
+          name: baseline-${{ inputs.stage }}-${{ inputs.harness }}-${{ matrix.model }}-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/evidence
           retention-days: 14
           if-no-files-found: warn

@@ -1,15 +1,19 @@
-"""Launch one real client against an indexed repository in a fresh trial container."""
+"""Launch one real client in a fresh baseline or indexed trial container."""
+import argparse
 import importlib
 import json
+import os
+import shutil
 import socket
 import subprocess
-import sys
 import time
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from harness_study.mcp_trace import MCPRecorder
+
 
 def setup_catalog():
     protocol = "2026-07-28"
@@ -30,15 +34,8 @@ def setup_catalog():
     return names
 
 
-def main():
-    harness, model, api_base = sys.argv[1:]
-    workspace, trace = Path("/app"), Path("/out")
-    prompt = (trace / "prompt.txt").read_text()
-    adapter = importlib.import_module("harness_study." + harness)
-    remote = urlsplit(api_base)
-    relay = subprocess.Popen(["socat", "TCP-LISTEN:8790,bind=127.0.0.1,reuseaddr,fork",
-                              f"TCP:{remote.hostname}:{remote.port}"])
-    api_base = "http://127.0.0.1:8790/v1"
+@contextmanager
+def zg_mcp(workspace, trace):
     with (trace / "mcp-server.log").open("w") as log:
         daemon = subprocess.Popen(["zg", "--server", "run", "--listen", "127.0.0.1:7999"], cwd=workspace, stdout=log, stderr=log)
         try:
@@ -54,25 +51,61 @@ def main():
                 raise RuntimeError("zg MCP did not start")
             catalog = setup_catalog()
             with MCPRecorder(7999, trace) as recorder:
-                start = time.monotonic()
-                info = {"harness": harness, "version": adapter.VERSION, "model": model, "setup_catalog": catalog}
-                (trace / "agent.json").write_text(json.dumps(info))
-                try:
-                    answer = adapter.run(model, prompt, workspace, trace, api_base, recorder.url)
-                    if not isinstance(answer, str) or not answer.strip():
-                        raise ValueError("client returned no answer")
-                    (trace / "answer.txt").write_text(answer)
-                finally:
-                    info.update(agent_seconds=time.monotonic() - start, mcp_events=len(recorder.events))
-                    (trace / "agent.json").write_text(json.dumps(info))
+                yield catalog, recorder
         finally:
-            relay.terminate()
-            relay.wait(timeout=5)
             daemon.terminate()
             try:
                 daemon.wait(timeout=8)
             except subprocess.TimeoutExpired:
                 daemon.kill()
                 daemon.wait()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("harness")
+    parser.add_argument("model")
+    parser.add_argument("api_base")
+    parser.add_argument("profile", nargs="?", choices=("zg", "baseline"), default="zg")
+    args = parser.parse_args()
+    workspace, trace = Path("/app"), Path("/out")
+    prompt = (trace / "prompt.txt").read_text()
+    adapter = importlib.import_module("harness_study." + args.harness)
+    info = {"harness": args.harness, "version": adapter.VERSION, "model": args.model}
+    agent_file = trace / "agent.json"
+
+    if args.profile == "baseline":
+        info.update(profile="baseline", setup_catalog=[], mcp_events=0,
+                    zg_cli_absent=shutil.which("zg") is None,
+                    zg_index_absent=not os.path.lexists(workspace / ".zg"))
+        agent_file.write_text(json.dumps(info))
+        if not info["zg_cli_absent"] or not info["zg_index_absent"]:
+            raise RuntimeError("baseline requires both zg and /app/.zg to be absent")
+        session = nullcontext(([], None))
+    else:
+        session = zg_mcp(workspace, trace)
+
+    remote = urlsplit(args.api_base)
+    relay = subprocess.Popen(["socat", "TCP-LISTEN:8790,bind=127.0.0.1,reuseaddr,fork",
+                              f"TCP:{remote.hostname}:{remote.port}"])
+    try:
+        with session as (catalog, recorder):
+            start = time.monotonic()
+            info["setup_catalog"] = catalog
+            agent_file.write_text(json.dumps(info))
+            try:
+                answer = adapter.run(args.model, prompt, workspace, trace, "http://127.0.0.1:8790/v1",
+                                     recorder.url if recorder else None)
+                if not isinstance(answer, str) or not answer.strip():
+                    raise ValueError("client returned no answer")
+                (trace / "answer.txt").write_text(answer)
+            finally:
+                info.update(agent_seconds=time.monotonic() - start, mcp_events=len(recorder.events) if recorder else 0)
+                agent_file.write_text(json.dumps(info))
+    finally:
+        relay.terminate()
+        relay.wait(timeout=5)
+
+
 if __name__ == "__main__":
     main()

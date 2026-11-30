@@ -24,7 +24,7 @@ def run(
     workspace: Path,
     trace_dir: Path,
     base_url: str,
-    mcp_url: str,
+    mcp_url: str | None,
 ) -> str:
     trace_dir.mkdir(parents=True, exist_ok=True)
     events = trace_dir / "claude.jsonl"
@@ -47,9 +47,8 @@ def run(
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "DISABLE_AUTOUPDATER": "1",
         }
-        mcp = json.dumps(
-            {"mcpServers": {"zg": {"type": "http", "url": mcp_url}}}
-        )
+        servers = {} if mcp_url is None else {"zg": {"type": "http", "url": mcp_url}}
+        mcp = json.dumps({"mcpServers": servers})
         with events.open("w") as out, (trace_dir / "claude.stderr").open("w") as err:
             p = subprocess.run(
                 [

@@ -18,7 +18,7 @@ def install():
 
 
 def run(model: str, prompt: str, workspace: Path, trace_dir: Path,
-        base_url: str, mcp_url: str) -> str:
+        base_url: str, mcp_url: str | None) -> str:
     trace_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="pi-study-") as temp:
         agent = Path(temp) / "agent"
@@ -31,12 +31,16 @@ def run(model: str, prompt: str, workspace: Path, trace_dir: Path,
                         "maxTokens": 32000, "reasoning": True}],
         }
         (agent / "models.json").write_text(json.dumps({"providers": {"study": route}}))
-        (agent / "mcp.json").write_text(json.dumps({"mcpServers": {"zg": {"url": mcp_url}}}))
+        if mcp_url is not None:
+            (agent / "mcp.json").write_text(json.dumps({"mcpServers": {"zg": {"url": mcp_url}}}))
         # Session events contain all completed model messages and tool calls. Streaming
         # updates repeat partial messages and may be many orders of magnitude larger.
         env = {**os.environ, "PI_CODING_AGENT_DIR": str(agent), "PI_OFFLINE": "1"}
         args = ["pi", "--provider", "study", "--model", model, "--no-session",
-                "--mode", "json", "--print", prompt]
+                "--mode", "json"]
+        if mcp_url is None:
+            args.append("--no-mcp")
+        args.extend(["--print", prompt])
         answer = None
         with ((trace_dir / "pi.jsonl").open("w") as trace,
               (trace_dir / "pi.stderr").open("w") as stderr,
