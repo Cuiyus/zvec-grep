@@ -1,0 +1,1 @@
+Why does the ResolvedGrouper class perform a deep copy of the encapsulated Grouper object in __post_init__, and what specific problem does this design choice solve when the same grouper instance is reused across multiple grouping operations?

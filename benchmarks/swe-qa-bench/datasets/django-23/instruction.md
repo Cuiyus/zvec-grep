@@ -1,0 +1,1 @@
+Why does the SelectRelatedTests class design require that passing None to select_related() must reset the query's select_related state to False rather than simply ignoring the None argument or raising an exception?

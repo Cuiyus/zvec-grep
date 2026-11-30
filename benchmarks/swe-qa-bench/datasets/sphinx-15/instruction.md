@@ -1,0 +1,1 @@
+How does the collector class that processes downloadable file references integrate with the base collector interface that connects to Sphinx build environment events to expose download file tracking through the build environment API?

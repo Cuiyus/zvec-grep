@@ -1,0 +1,1 @@
+What dependencies exist between the named tuple storing class node metadata with method definitions and the node rendering function's formatting of method signatures with return type annotations in PlantUML output?

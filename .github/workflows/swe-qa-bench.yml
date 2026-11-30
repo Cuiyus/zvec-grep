@@ -32,13 +32,14 @@ on:
         default: main
         type: string
       scope:
-        description: Run the low/medium/high variability trio, all 20 tasks, or smoke
+        description: Run the variability trio, original 20, expansion 20, or smoke
         required: true
         default: repro-3
         type: choice
         options:
           - repro-3
           - all-full
+          - expansion-20
           - smoke
       model:
         description: Use this model for both execution and self-judging
@@ -60,6 +61,7 @@ on:
 permissions: {}
 
 env:
+  SWE_QA_TIER: ${{ inputs.scope == 'expansion-20' && 'expansion-20' || 'full' }}
   SWE_QA_MODEL: ${{ inputs.model || 'glm-5.2' }}
   SWE_QA_MODEL_BASE_URL: ${{ vars.SWE_QA_MODEL_BASE_URL }}
 
@@ -190,7 +192,7 @@ jobs:
           fi
           uv run --project benchmarks/swe-qa-bench zg-bench run \
             swe-qa-bench \
-            --tier full \
+            --tier "$SWE_QA_TIER" \
             --agent opencode \
             --model "custom-openai/$SWE_QA_MODEL" \
             --profile all \
@@ -304,7 +306,7 @@ jobs:
           fi
           uv run --project benchmarks/swe-qa-bench zg-bench run \
             swe-qa-bench \
-            --tier full \
+            --tier "$SWE_QA_TIER" \
             --task "$TASK_NAME" \
             --agent opencode \
             --model "custom-openai/$SWE_QA_MODEL" \

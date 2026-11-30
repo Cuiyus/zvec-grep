@@ -59,11 +59,27 @@ test("the locked suite preserves all original questions, category balance and in
     dirname(suiteDirectory),
     "swe-qa-bench/zg_bench/swe_qa/data",
   );
-  const selectionBytes = await readFile(join(data, "selection.json"));
-  const referenceBytes = await readFile(join(data, "references.json"));
-  assert.equal(sha256(selectionBytes), suite.lock.source.selection_sha256);
-  assert.equal(sha256(referenceBytes), suite.lock.source.references_sha256);
-  const originals = JSON.parse(selectionBytes).tasks;
+  const selection = await readJson(join(data, "selection.json"));
+  const references = await readJson(join(data, "references.json"));
+  // Reconstruct the two v1 files whose exact hashes were recorded by the
+  // retrieval run. The v2 E2E lock appends a separately scored cohort.
+  function originalLockHash(lock, key) {
+    const original = {
+      ...lock,
+      schema_version: 1,
+      [key]: lock[key].filter((entry) => entry.role !== "expansion"),
+    };
+    return sha256(JSON.stringify(original, null, 2) + "\n");
+  }
+  assert.equal(
+    originalLockHash(selection, "tasks"),
+    suite.lock.source.selection_sha256,
+  );
+  assert.equal(
+    originalLockHash(references, "references"),
+    suite.lock.source.references_sha256,
+  );
+  const originals = selection.tasks;
   assert.equal(suite.lock.tasks.length, 20);
   assert.equal(
     new Set(suite.lock.tasks.map((task) => task.repository)).size,

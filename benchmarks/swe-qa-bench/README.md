@@ -18,7 +18,7 @@ time.
 
 ## Benchmark definition
 
-This benchmark uses a pinned 20-task subset of
+This benchmark uses two pinned 20-task subsets of
 [`peng-weihan/SWE-QA-Bench`](https://github.com/peng-weihan/SWE-QA-Bench).
 The benchmark inputs are locked in this directory:
 
@@ -33,6 +33,12 @@ The benchmark inputs are locked in this directory:
 
 The validation command below checks the locked selection, repository commits,
 hashes, and reference isolation before model-backed runs.
+
+The v2 lock adds 20 questions in the `expansion-20` scope. It covers all 15
+upstream repositories with five questions each for What, Where, How, and Why.
+Questions were chosen before running either profile. Each asks the agent to
+locate code evidence and connect definitions, callers, branches, or tests.
+See the [task list and source review](docs/expansion-20.md).
 
 ## Published protocol
 
@@ -148,8 +154,9 @@ runs path-scoped Python and shared Node regression tests on pull requests and
 `main` pushes. It does not read model credentials, build a candidate, or run
 Harbor/model trials.
 
-`workflow_dispatch` defaults to `repro-3` (3 tasks); `all-full` (20 tasks) and
-`smoke` (5 tasks) remain available. `candidate_ref` defaults to `main` and
+`workflow_dispatch` defaults to `repro-3` (3 tasks). Select `all-full` for
+the original 20, `expansion-20` for the additional 20, or `smoke` for 5.
+`candidate_ref` defaults to `main` and
 selects the Rust source branch, tag, or commit to build as the candidate npm
 package; the harness checkout and candidate source are separate. Its `model` input defaults to
 `glm-5.2`; select `qwen3.8-max` to run the same protocol with Qwen. The selected
@@ -196,7 +203,7 @@ UTF-16/32 data. The ignore-file digest is part of the local index-seed identity;
 any other indexing failure remains fatal and visible in the task result. This
 setting belongs to the suite and is not inherited by other runner suites.
 
-The full run contains 20 tasks × 2 profiles × 5 trials = 200 independent
+Each 20-question CI scope runs 20 tasks × 2 profiles × 5 trials = 200 independent
 trials. CI passes `--max-retries 2`: an exception, including an agent timeout,
 can trigger at most two additional attempts of the same trial. API usage-limit
 errors are not retried. Successful trials and low scores are not retried, and
@@ -407,6 +414,7 @@ Inspect the locked task selections with:
 ```sh
 zg-bench list tasks swe-qa-bench --tier smoke
 zg-bench list tasks swe-qa-bench --tier full
+zg-bench list tasks swe-qa-bench --tier expansion-20
 ```
 
 Start with a dry run of the five-task, three-trial-per-profile configuration:

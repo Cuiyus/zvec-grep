@@ -34,8 +34,8 @@ class ValidationTests(unittest.TestCase):
         )
 
         self.assertTrue(result["valid"])
-        self.assertEqual(result["task_count"], 20)
-        self.assertEqual(tuple(result["task_ids"]), EXPECTED_TASK_IDS)
+        self.assertEqual(result["task_count"], 40)
+        self.assertEqual(tuple(result["task_ids"][:20]), EXPECTED_TASK_IDS)
         self.assertTrue(result["references_are_judge_only"])
 
     def test_reference_answer_leak_in_dataset_is_rejected(self) -> None:
@@ -81,11 +81,34 @@ class ValidationTests(unittest.TestCase):
                     dataset_path=DATASET_PATH,
                 )
 
-    def test_category_distribution_mismatch_is_rejected(self) -> None:
+    def test_expansion_cannot_reuse_a_gate_question(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             selection = json.loads(SELECTION_PATH.read_text())
-            selection["tasks"][4]["category"] = "where"
-            selection["tasks"][4]["question_type"] = "where"
+            gate = selection["tasks"][0]
+            expansion = next(t for t in selection["tasks"] if t["role"] == "expansion")
+            expansion.update(
+                question=gate["question"], question_hash=gate["question_hash"]
+            )
+            selection_path = Path(temp_dir) / "selection.json"
+            _write_json(selection_path, selection)
+
+            with self.assertRaisesRegex(SweQaError, "duplicate question SHA256"):
+                validate_assets(
+                    selection_path=selection_path,
+                    references_path=REFERENCES_PATH,
+                    dataset_path=DATASET_PATH,
+                )
+
+    def test_category_distribution_is_checked_per_cohort(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            selection = json.loads(SELECTION_PATH.read_text())
+            gate_what = selection["tasks"][4]
+            expansion_where = next(
+                t for t in selection["tasks"]
+                if t["role"] == "expansion" and t["category"] == "where"
+            )
+            gate_what.update(category="where", question_type="where")
+            expansion_where.update(category="what", question_type="what")
             selection_path = Path(temp_dir) / "selection.json"
             _write_json(selection_path, selection)
 
@@ -103,7 +126,7 @@ class ValidationTests(unittest.TestCase):
             selection_path = Path(temp_dir) / "selection.json"
             _write_json(selection_path, selection)
 
-            with self.assertRaisesRegex(SweQaError, "all non-smoke tasks"):
+            with self.assertRaisesRegex(SweQaError, "all category-role tasks"):
                 validate_assets(
                     selection_path=selection_path,
                     references_path=REFERENCES_PATH,

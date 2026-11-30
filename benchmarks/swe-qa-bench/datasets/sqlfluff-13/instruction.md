@@ -1,0 +1,1 @@
+How does the hook-based discovery mechanism in the function that aggregates rule configuration information from plugins enable separation between rule package configuration registration and the core framework?

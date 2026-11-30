@@ -13,7 +13,7 @@
 
 ## Benchmark 定义
 
-本 benchmark 使用 [`peng-weihan/SWE-QA-Bench`](https://github.com/peng-weihan/SWE-QA-Bench) 中固定的 20 个任务子集。Benchmark 输入锁定在此目录中：
+本评测从 [`peng-weihan/SWE-QA-Bench`](https://github.com/peng-weihan/SWE-QA-Bench) 锁定了两组题。原 20 题用于复现已发布结果。v2 新增的 `expansion-20` 覆盖上游全部 15 个仓库，What、Where、How、Why 各 5 题。选题在模型运行前完成，每题都需要定位源码并关联定义、调用、分支或测试。[新增题目与源码核对记录](docs/expansion-20.md)
 
 - [`selection.json`](zg_bench/swe_qa/data/selection.json) 记录任务 ID、任务 slug、代码仓库 commit、资源哈希和 runner tier 成员关系。
 - [`references.json`](zg_bench/swe_qa/data/references.json) 包含独立评审器使用的隔离参考答案，Agent 无法访问该文件。
@@ -80,7 +80,7 @@ Aggregate 汇总放在最前面，先于任务明细。每轮 workflow 独立筛
 
 独立的 [SWE-QA Offline 工作流](../../.github/workflows/swe-qa-offline.yml) 会在相关路径的 PR 和 `main` push 上运行 Python 与共享 Node 回归测试。它不读取模型密钥、不构建 candidate，也不运行 Harbor 或模型 trial。
 
-`workflow_dispatch` 默认选择 `repro-3`（3 题），也可选择 `all-full`（20 题）或 `smoke`（5 题）。`candidate_ref` 默认是 `main`，指定要单独检出并打包的 Rust 源码分支、标签或提交；benchmark harness 与候选源码分开。`model` 输入默认是 `glm-5.2`，也可选择 `qwen3.8-max`；所选模型同时用于执行和评审。独立的 `embedding` 输入默认是 `local`，对应 `local/potion-code-16m-v2`；选择 `remote` 时使用与 Retrieval-only 工作流一致的 `qwen/qwen3.7-text-embedding`。
+`workflow_dispatch` 默认选择 `repro-3`（3 题）。`all-full` 运行原 20 题，`expansion-20` 运行新增 20 题，`smoke` 运行 5 题。`candidate_ref` 指定要打包的 Rust 提交，默认是 `main`。`model` 默认是 `glm-5.2`，也可选择 `qwen3.8-max`，同时用于执行和评审。`embedding` 默认使用本地 `local/potion-code-16m-v2`。选择 `remote` 时使用 `qwen/qwen3.7-text-embedding`。
 
 `repro-3` 固定运行 3 题 × 2 个 profile × 5 次 = 30 个 trial，供小规模复现与迭代。任务按[运行 35206585943](https://github.com/Cuiyus/zvec-grep/actions/runs/35206585943) 中的调查路径和评分波动选取。下表范围均来自该轮最终成功的五次测试：
 
@@ -223,6 +223,7 @@ zg-bench doctor \
 ```sh
 zg-bench list tasks swe-qa-bench --tier smoke
 zg-bench list tasks swe-qa-bench --tier full
+zg-bench list tasks swe-qa-bench --tier expansion-20
 ```
 
 首先 dry run 5 个任务、每个 profile 三次 trial 的配置：

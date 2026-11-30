@@ -1059,11 +1059,15 @@ class SuiteTierTests(unittest.TestCase):
             / "data"
             / "selection.json"
         )
-        selected_slugs = [
-            task["task_slug"]
-            for task in json.loads(selection_path.read_text())["tasks"]
-        ]
-        self.assertEqual(list(suite.tasks or ()), selected_slugs)
+        tasks = json.loads(selection_path.read_text())["tasks"]
+        self.assertEqual(
+            suite.tasks,
+            tuple(task["task_slug"] for task in tasks if task["role"] != "expansion"),
+        )
+        self.assertEqual(
+            runner.load_suite(suite_path, tier="expansion-20").tasks,
+            tuple(task["task_slug"] for task in tasks if task["role"] == "expansion"),
+        )
         self.assertIn("--path", command)
         self.assertNotIn("--dataset", command)
 

@@ -1,0 +1,1 @@
+Where in the codebase are the connection features that determine whether native duration field support exists, and how does DurationField resolve database-specific duration storage implementations across different backends?

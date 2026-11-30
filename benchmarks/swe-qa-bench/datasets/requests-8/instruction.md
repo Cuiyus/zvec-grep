@@ -1,0 +1,1 @@
+What is the semantic distinction between UnrewindableBodyError and StreamConsumedError in the requests exception hierarchy, and what specific conditions trigger each exception during HTTP request body handling?

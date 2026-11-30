@@ -1,0 +1,1 @@
+How does the cache-clearing mechanism in the test verifying cache coherence between time objects and their array slices ensure consistency across views sharing underlying data arrays without creating circular references that prevent garbage collection?

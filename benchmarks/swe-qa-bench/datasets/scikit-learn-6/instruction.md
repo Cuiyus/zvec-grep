@@ -1,0 +1,1 @@
+What is the integration mechanism between the PositiveSpectrumWarning class and the _check_psd_eigenvalues function that propagates matrix conditioning issues through the scikit-learn validation pipeline, and what downstream dependencies rely on this warning mechanism to handle numerical instability in kernel matrices?

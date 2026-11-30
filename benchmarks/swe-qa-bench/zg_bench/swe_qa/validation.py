@@ -13,7 +13,7 @@ from typing import Any
 from . import SweQaError
 
 FULL_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{40}$")
-EXPECTED_TASK_COUNT = 20
+TASKS_PER_COHORT = 20
 EXPECTED_CATEGORIES = ("what", "where", "how", "why")
 EXPECTED_TASKS_PER_CATEGORY = 5
 EXPECTED_AUTO_TASK_COUNT = 1 + len(EXPECTED_CATEGORIES)
@@ -62,32 +62,36 @@ def _instruction_matches(raw: str, question: str) -> bool:
 def validate_assets(
     *, selection_path: Path, references_path: Path, dataset_path: Path
 ) -> dict[str, Any]:
-    """Validate the twenty-task lock, judge references, and Harbor dataset."""
+    """Validate the locked task cohorts, judge references, and Harbor dataset."""
     selection = _object(selection_path, label="selection")
     references = _object(references_path, label="references")
     tasks = _records(selection, "tasks", label="selection")
     reference_records = _records(references, "references", label="references")
 
-    for key in ("benchmark", "benchmark_revision", "index_base"):
+    for key in ("schema_version", "benchmark", "benchmark_revision", "index_base"):
         if selection.get(key) != references.get(key):
             raise SweQaError(f"selection and references disagree on {key}")
+    version = selection.get("schema_version")
+    if version not in (1, 2):
+        raise SweQaError(f"unsupported selection schema_version: {version}")
     if selection.get("index_base") != 0:
         raise SweQaError("selection index_base must be 0")
     if references.get("visibility") != "judge-only":
         raise SweQaError("references visibility must be judge-only")
-    if len(tasks) != EXPECTED_TASK_COUNT:
+    expansion_count = TASKS_PER_COHORT if version == 2 else 0
+    expected_task_count = TASKS_PER_COHORT + expansion_count
+    if len(tasks) != expected_task_count:
         raise SweQaError(
             "selection must contain exactly "
-            f"{EXPECTED_TASK_COUNT} tasks, found {len(tasks)}"
+            f"{expected_task_count} tasks, found {len(tasks)}"
         )
     gate = selection.get("gate")
-    if not isinstance(gate, dict) or gate.get("required_tasks") != EXPECTED_TASK_COUNT:
-        raise SweQaError(
-            f"selection gate.required_tasks must equal {EXPECTED_TASK_COUNT}"
-        )
+    if not isinstance(gate, dict) or gate.get("required_tasks") != TASKS_PER_COHORT:
+        raise SweQaError(f"selection gate.required_tasks must equal {TASKS_PER_COHORT}")
 
     ids: set[str] = set()
     slugs: set[str] = set()
+    hashes: set[str] = set()
     selected: dict[str, dict[str, Any]] = {}
     for index, task in enumerate(tasks):
         label = f"selection.tasks[{index}]"
@@ -117,15 +121,20 @@ def validate_assets(
         actual_hash = hashlib.sha256(question.encode("utf-8")).hexdigest()
         if question_hash != actual_hash:
             raise SweQaError(f"question SHA256 mismatch for {task_id}")
+        if question_hash in hashes:
+            raise SweQaError(f"duplicate question SHA256 for {task_id}")
+        hashes.add(question_hash)
         if not FULL_COMMIT_RE.fullmatch(commit):
             raise SweQaError(f"repository commit is not a full SHA for {task_id}")
 
     smoke = [task for task in tasks if task.get("role") == "smoke"]
     categories = [task for task in tasks if task.get("role") == "category"]
-    if len(smoke) != 1 or len(categories) != EXPECTED_TASK_COUNT - 1:
+    expansion = [task for task in tasks if task.get("role") == "expansion"]
+    if len(smoke) != 1 or len(categories) != TASKS_PER_COHORT - 1:
         raise SweQaError("selection must contain 1 smoke and 19 category tasks")
+    if len(expansion) != expansion_count:
+        raise SweQaError(f"selection must contain {expansion_count} expansion tasks")
 
-    category_counts: Counter[str] = Counter()
     for task in tasks:
         category = task.get("category")
         if category not in EXPECTED_CATEGORIES:
@@ -134,12 +143,12 @@ def validate_assets(
             raise SweQaError(
                 f"question_type does not match category for {task.get('task_id')}"
             )
-        category_counts[str(category)] += 1
     expected_counts = {
         category: EXPECTED_TASKS_PER_CATEGORY for category in EXPECTED_CATEGORIES
     }
-    if dict(category_counts) != expected_counts:
-        raise SweQaError("selection must contain 5 tasks in each question category")
+    for name, cohort in (("gate", smoke + categories), ("expansion", expansion)):
+        if cohort and Counter(task["category"] for task in cohort) != expected_counts:
+            raise SweQaError(f"{name} must contain 5 tasks in each question category")
 
     smoke_task_id = str(smoke[0]["task_id"])
     if gate.get("smoke_task") != smoke_task_id:
@@ -177,12 +186,10 @@ def validate_assets(
             "selection gate.auto_tasks must contain smoke followed by one category "
             "task in what/where/how/why order"
         )
-    expected_category_tasks = [
-        str(task["task_id"]) for task in tasks if task.get("role") == "category"
-    ]
+    expected_category_tasks = [task["task_id"] for task in categories]
     if gate.get("category_tasks") != expected_category_tasks:
         raise SweQaError(
-            "selection gate.category_tasks must list all non-smoke tasks in order"
+            "selection gate.category_tasks must list all category-role tasks in order"
         )
 
     if not dataset_path.is_dir():

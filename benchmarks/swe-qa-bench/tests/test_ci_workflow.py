@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 import yaml
+from swe_qa_fixtures import EXPECTED_TASK_IDS
 
 ROOT = Path(__file__).resolve().parents[3]
 BENCHMARK = ROOT / "benchmarks/swe-qa-bench"
@@ -77,13 +78,20 @@ class BenchmarkWorkflowTests(unittest.TestCase):
         slugs_by_id = {
             task["task_id"]: task["task_slug"] for task in selection["tasks"]
         }
-        all_ids = list(slugs_by_id)
+        original_ids = list(EXPECTED_TASK_IDS)
+        expansion_ids = [
+            task_id for task_id in slugs_by_id if task_id not in original_ids
+        ]
+        self.assertEqual(len(expansion_ids), 20)
         scopes = {
             "repro-3": ["reflex:6", "requests:16", "conan:39"],
             "smoke": selection["gate"]["auto_tasks"],
-            "all-full": all_ids,
-            "gate-20": all_ids,
+            "all-full": original_ids,
+            "gate-20": original_ids,
+            "expansion-20": expansion_ids,
         }
+        dispatch_scope = self.workflow["on"]["workflow_dispatch"]["inputs"]["scope"]
+        self.assertEqual(set(dispatch_scope["options"]), scopes.keys() - {"gate-20"})
         for scope, expected_ids in scopes.items():
             with self.subTest(scope=scope):
                 result = subprocess.run(

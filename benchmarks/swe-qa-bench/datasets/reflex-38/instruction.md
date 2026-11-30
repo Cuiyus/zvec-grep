@@ -1,0 +1,1 @@
+Where in Reflex's component compilation is the invalid child nesting (e.g., a <p> inside another <p>) identified during a test that validates component child nesting rules, triggering a validation error exception when the invalid component appears inside a conditional rendering component that selects between two branches?

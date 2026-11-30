@@ -81,10 +81,10 @@ _ZVEC_AGENT_IMPORT_PATHS = {
 
 Profile = Literal["baseline", "zvec-grep"]
 ProfileSelection = Literal["baseline", "zvec-grep", "all"]
-Tier = Literal["smoke", "ci", "full"]
+Tier = Literal["smoke", "ci", "full", "expansion-20"]
 PROFILES: tuple[Profile, ...] = ("baseline", "zvec-grep")
 PROFILE_SELECTIONS: tuple[ProfileSelection, ...] = (*PROFILES, "all")
-TIERS: tuple[Tier, ...] = ("smoke", "ci", "full")
+TIERS: tuple[Tier, ...] = ("smoke", "ci", "full", "expansion-20")
 
 
 class SuiteConfigError(ValueError):
