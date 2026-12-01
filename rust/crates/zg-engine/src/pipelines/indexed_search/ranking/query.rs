@@ -32,6 +32,7 @@ impl QueryFeatures {
     pub(super) fn from_queries(queries: &[&str]) -> Self {
         let mut features = Self::from_text(&queries.join("\n"));
         for query in queries {
+            features.usages |= asks_for_callers(query, &features.explicit_names);
             let (scopes, stems) = function_anchor_names(query);
             features.scope_names.extend(scopes);
             features.file_stems.extend(stems);
@@ -358,6 +359,34 @@ impl QueryFeatures {
             })
             .sum::<f64>();
         sum / count_as_f64(query_tokens.len()).max(1.0)
+    }
+}
+
+fn asks_for_callers(query: &str, explicit_names: &[String]) -> bool {
+    let mut words = identifiers_in(query);
+    let Some(first) = words.next() else {
+        return false;
+    };
+    let is_target = |word: Option<String>| word.is_some_and(|name| explicit_names.contains(&name));
+    match first.to_ascii_lowercase().as_str() {
+        "who" => {
+            words.next().is_some_and(|verb| {
+                verb.eq_ignore_ascii_case("calls") || verb.eq_ignore_ascii_case("uses")
+            }) && is_target(words.next())
+        }
+        "where" => {
+            words
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case("is"))
+                && is_target(words.next())
+                && words.next().is_some_and(|verb| {
+                    verb.eq_ignore_ascii_case("called") || verb.eq_ignore_ascii_case("used")
+                })
+        }
+        "哪些地方调用了" | "哪些地方使用了" | "哪些函数调用了" | "哪里调用了" | "哪里使用了" => {
+            is_target(words.next())
+        }
+        _ => false,
     }
 }
 

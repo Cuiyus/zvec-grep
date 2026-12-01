@@ -324,6 +324,48 @@ fn usage_queries_and_explicit_types_control_definition_bonus() {
 }
 
 #[test]
+fn caller_questions_preserve_exact_names_and_skip_the_definition_bonus() {
+    let function = code(SymbolType::Function, "loadWidget", None);
+    for query in [
+        "callers of loadWidget",
+        "who calls loadWidget in the preview?",
+        "Who uses loadWidget?",
+        "where is loadWidget called?",
+        "Where is `loadWidget()` used?",
+        "谁调用 loadWidget",
+        "哪些地方使用了 loadWidget？",
+        "哪些函数调用了`loadWidget`？",
+    ] {
+        let features = QueryFeatures::new(query);
+        assert!(features.usages, "{query}");
+        assert_eq!(
+            features.symbol_bonus(&function),
+            ("exact", 0.25, 0.0),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn definition_callee_and_how_to_questions_keep_the_definition_bonus() {
+    let function = code(SymbolType::Function, "loadWidget", None);
+    for query in [
+        "where is loadWidget defined?",
+        "what does loadWidget call?",
+        "who calls the shots when loadWidget fails?",
+        "how do I use loadWidget?",
+        "show an example calling loadWidget",
+        "loadWidget 调用了哪些函数？",
+        "如何使用 loadWidget？",
+    ] {
+        let features = QueryFeatures::new(query);
+        assert!(!features.usages, "{query}");
+        assert!(features.symbol_bonus(&function).2 > 0.0, "{query}");
+    }
+    assert!(!QueryFeatures::from_queries(&["who calls", "loadWidget"]).usages);
+}
+
+#[test]
 fn name_tokens_split_camel_case_without_counting_query_repetition() {
     let metadata = code(SymbolType::Function, "createHTTPServer", None);
     let a = QueryFeatures::new("create http server").symbol_bonus(&metadata);
