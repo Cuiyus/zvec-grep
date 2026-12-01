@@ -207,7 +207,15 @@ def make_task(path, task, image, network, pilot):
     (env / "docker-compose.yaml").write_text(
         json.dumps(
             {
-                "services": {"main": {"networks": ["default"], "pull_policy": "never"}},
+                "services": {
+                    "main": {
+                        # As in the standard SWE-QA runner, reap the installer daemon
+                        # after it exits and forward Docker stop signals to the keepalive.
+                        "init": True,
+                        "networks": ["default"],
+                        "pull_policy": "never",
+                    }
+                },
                 "networks": {"default": {"external": True, "name": network}},
             }
         )

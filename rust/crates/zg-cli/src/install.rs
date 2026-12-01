@@ -1254,7 +1254,7 @@ fn resolve_opencode_config() -> OpenCodeConfig {
     }
 }
 
-/// Search tool name advertised by the benchmark daemon and its OpenCode integration.
+/// Search tool name advertised by the benchmark daemon and its `OpenCode` integration.
 #[must_use]
 pub fn mcp_search_tool_name() -> &'static str {
     match env::var("ZG_MCP_SEARCH_TOOL_NAME").as_deref() {

@@ -1,4 +1,4 @@
-//! DeepSeek Harness loads its home-level Cordis patch after each profile's bundles.
+//! `DeepSeek Harness` loads its home-level Cordis patch after each profile's bundles.
 //! Keep unrelated YAML (including Cordis expressions, comments and ordering) intact.
 use super::{
     AgentInstallResult, AgentOptions, GUIDANCE_END, GUIDANCE_START, InstallError,
