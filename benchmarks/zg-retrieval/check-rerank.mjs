@@ -1,10 +1,12 @@
 // One public, synthetic query before building a package or sending corpus text.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 
 const embedding = new URL(process.env.ZVEC_GREP_ENDPOINT);
 const key = process.env.ZVEC_GREP_API_KEY?.trim();
 assert.ok(
   key &&
+    !/[\r\n]/.test(key) &&
     embedding.protocol === "https:" &&
     !embedding.username &&
     !embedding.password &&
@@ -22,20 +24,47 @@ const target = new URL(embedding);
 target.pathname =
   base.replace(/\/compatible-mode\/v1$/, "/compatible-api/v1") + "/reranks";
 
-async function probe(label, url, body, valid) {
+function probe(label, url, body, valid) {
   assert.equal(url.origin, embedding.origin);
-  const response = await fetch(url, {
-    method: "POST",
-    redirect: "error",
-    signal: AbortSignal.timeout(30_000),
-    headers: {
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
-  });
-  const result = await response.json().catch(() => ({}));
-  const ok = response.ok && valid(result);
+  // curl uses the runner's HTTPS proxy settings, as the Rust client does.
+  // Pass the secret via stdin, and keep redirects disabled.
+  const response = spawnSync(
+    "curl",
+    [
+      "--disable",
+      "--silent",
+      "--connect-timeout",
+      "12",
+      "--max-time",
+      "30",
+      "--proto",
+      "=https",
+      "--header",
+      "@-",
+      "--header",
+      "Content-Type: application/json",
+      "--data-binary",
+      JSON.stringify(body),
+      "--write-out",
+      "%{http_code}",
+      url.href,
+    ],
+    { input: `Authorization: Bearer ${key}\n`, encoding: "utf8" },
+  );
+  if (response.status !== 0) {
+    console.log(
+      `${label}: transport failed, curl exit ${response.status ?? "unknown"}`,
+    );
+    return false;
+  }
+  const status = Number(response.stdout.slice(-3));
+  let result;
+  try {
+    result = JSON.parse(response.stdout.slice(0, -3));
+  } catch {
+    result = {};
+  }
+  const ok = status >= 200 && status < 300 && valid(result);
   // Provider messages can echo input, authentication details or workspace IDs.
   const code = result?.error?.code ?? result?.code;
   const known = [
@@ -55,7 +84,7 @@ async function probe(label, url, body, valid) {
     "insufficient_quota",
   ];
   console.log(
-    `${label}: HTTP ${response.status}, validated=${ok}${known.includes(code) ? ", provider code=" + code : ""}`,
+    `${label}: HTTP ${status}, validated=${ok}${known.includes(code) ? ", provider code=" + code : ""}`,
   );
   return ok;
 }
@@ -68,9 +97,9 @@ const checkRanks = (results) =>
     (r) => [0, 1].includes(r.index) && Number.isFinite(r.relevance_score),
   );
 if (
-  !(await probe("Compatible rerank", target, { model, query, documents }, (r) =>
+  !probe("Compatible rerank", target, { model, query, documents }, (r) =>
     checkRanks(r?.results),
-  ))
+  )
 ) {
   if (base.endsWith("/compatible-mode/v1")) {
     const native = new URL(embedding);
@@ -78,7 +107,7 @@ if (
       /\/compatible-mode\/v1$/,
       "/api/v1/services/rerank/text-rerank/text-rerank",
     );
-    await probe(
+    probe(
       "Native rerank",
       native,
       { model, input: { query, documents } },
@@ -86,7 +115,7 @@ if (
     );
   }
   if (/\/embeddings\/?$/.test(embedding.pathname)) {
-    await probe(
+    probe(
       "Configured embedding control",
       embedding,
       { model: "qwen3.7-text-embedding", input: ["hello"] },
