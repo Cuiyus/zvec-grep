@@ -12,14 +12,16 @@ use crate::{
     models::spi::{EmbeddingTraceHeaders, ModelError},
 };
 
-pub(super) struct HttpTransport {
+pub(in crate::models) struct HttpTransport {
+    operation: &'static str,
     client: Client,
     endpoint: Url,
     authorization: Option<HeaderValue>,
 }
 
 impl HttpTransport {
-    pub(super) fn new(
+    pub(in crate::models) fn new(
+        operation: &'static str,
         endpoint: Url,
         authorization: Option<HeaderValue>,
         timeout: Duration,
@@ -31,24 +33,28 @@ impl HttpTransport {
             .retry(reqwest::retry::never())
             .build()
             .map_err(|_| {
-                ModelError::internal("Unable to initialize HTTP embedding client").shared()
+                ModelError::internal(format!("Unable to initialize HTTP {operation} client"))
+                    .shared()
             })?;
         Ok(Self {
+            operation,
             client,
             endpoint,
             authorization,
         })
     }
 
-    pub(super) async fn post(
+    pub(in crate::models) async fn post(
         &self,
         body: &Value,
         signal: Option<&CancellationToken>,
         trace_headers: Option<&EmbeddingTraceHeaders>,
     ) -> Result<Vec<u8>, ModelError> {
+        let operation = self.operation;
         let future = async {
             let body = serde_json::to_vec(body).map_err(|_| {
-                ModelError::internal("Unable to serialize HTTP embedding request").shared()
+                ModelError::internal(format!("Unable to serialize HTTP {operation} request"))
+                    .shared()
             })?;
             let mut request = self
                 .client
@@ -70,7 +76,7 @@ impl HttpTransport {
             let response = request
                 .send()
                 .await
-                .map_err(|error| transport_error(&error))?;
+                .map_err(|error| transport_error(operation, &error))?;
             let status = response.status();
             if !status.is_success() {
                 // Classify solely from status; error bodies can echo credentials and inputs.
@@ -79,18 +85,18 @@ impl HttpTransport {
                     .get(header::RETRY_AFTER)
                     .and_then(|value| value.to_str().ok())
                     .and_then(retry_after);
-                return Err(status_error(status, retry_after));
+                return Err(status_error(operation, status, retry_after));
             }
             response
                 .bytes()
                 .await
                 .map(|bytes| bytes.to_vec())
-                .map_err(|error| transport_error(&error))
+                .map_err(|error| transport_error(operation, &error))
         };
         match signal {
             Some(signal) => tokio::select! {
                 biased;
-                () = signal.cancelled() => Err(ModelError::cancelled("HTTP embedding request was cancelled")),
+                () = signal.cancelled() => Err(ModelError::cancelled(format!("HTTP {operation} request was cancelled"))),
                 result = future => result,
             },
             None => future.await,
@@ -98,7 +104,7 @@ impl HttpTransport {
     }
 }
 
-fn transport_error(error: &reqwest::Error) -> ModelError {
+fn transport_error(operation: &str, error: &reqwest::Error) -> ModelError {
     let timeout = error.is_timeout();
     let transient = !error.is_builder()
         && (timeout || error.is_connect() || error.is_request() || error.is_body());
@@ -109,9 +115,9 @@ fn transport_error(error: &reqwest::Error) -> ModelError {
             EngineError::INTERNAL
         },
         if timeout {
-            "HTTP embedding request timed out"
+            format!("HTTP {operation} request timed out")
         } else {
-            "HTTP embedding transport failed"
+            format!("HTTP {operation} transport failed")
         },
         None,
     );
@@ -123,7 +129,7 @@ fn transport_error(error: &reqwest::Error) -> ModelError {
     }
 }
 
-fn status_error(status: StatusCode, retry_after: Option<Duration>) -> ModelError {
+fn status_error(operation: &str, status: StatusCode, retry_after: Option<Duration>) -> ModelError {
     let code = match status.as_u16() {
         400 | 413 | 422 => EngineError::INVALID_ARGUMENT,
         401 | 403 => EngineError::PERMISSION_DENIED,
@@ -135,7 +141,7 @@ fn status_error(status: StatusCode, retry_after: Option<Duration>) -> ModelError
     };
     let error = ModelError::new(
         code,
-        "HTTP embedding request failed",
+        format!("HTTP {operation} request failed"),
         Some(format!("status={}", status.as_u16())),
     );
     if status == StatusCode::TOO_MANY_REQUESTS {

@@ -32,3 +32,28 @@ export function readStageTrace(response) {
     return new Error("unexpected stage capture group; expected Q1");
   return traces[0];
 }
+
+// Rust MCP exposes the engine error as text. Match the operation and its exact
+// diagnostic on a real product error, never an outer MCP timeout or query text.
+export function verifiedRerankFailure(response) {
+  if (response?.isError !== true || response.content?.length !== 1) return null;
+  const [block] = response.content;
+  if (block?.type !== "text" || typeof block.text !== "string") return null;
+  const line = block.text.split("\n", 1)[0];
+  const match = /^error\[(ZG\.ENGINE\.[A-Z_]+)\]: (.+)$/.exec(line);
+  if (!match) return null;
+  const [, code, message] = match;
+  const status = /^HTTP rerank request failed: status=([3-5]\d\d)$/.exec(
+    message,
+  );
+  if (status) return { kind: "http", status: Number(status[1]), code, message };
+  const kind = {
+    "HTTP rerank transport failed": "transport",
+    "HTTP rerank request timed out": "timeout",
+    "Invalid Qwen rerank results: expected one finite score per candidate index":
+      "invalid_response",
+  };
+  return Object.hasOwn(kind, message)
+    ? { kind: kind[message], code, message }
+    : null;
+}

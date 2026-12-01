@@ -2,7 +2,7 @@
 //! Anyone with both the manifest and `credentials.key` can decrypt them, so
 //! sharing the complete workspace also shares access to its saved credentials.
 
-use std::{fs, io::Write};
+use std::{env, fs, io::Write};
 
 use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
@@ -11,13 +11,54 @@ use chacha20poly1305::{
 
 use crate::{
     EngineError, EngineResult,
-    domain::{WorkspaceLayout, model::EncryptedApiKey},
+    domain::{
+        Workspace, WorkspaceLayout,
+        model::{EncryptedApiKey, ModelConfig},
+    },
     utils::{file_exists, reject_symlink, sync_directory},
 };
 
 fn random_bytes(bytes: &mut [u8]) -> EngineResult<()> {
     getrandom::fill(bytes)
         .map_err(|_| EngineError::internal("could not obtain randomness for workspace credentials"))
+}
+
+pub(crate) fn provider_api_key(
+    config: &serde_json::Value,
+    reference: &str,
+    workspace: Option<&Workspace>,
+    runtime: Option<&ModelConfig<EncryptedApiKey>>,
+    explicit: Option<&str>,
+) -> EngineResult<Option<String>> {
+    if let Some(key) = explicit {
+        return Ok(Some(key.to_owned()));
+    }
+    let saved_key = if let (Some(workspace), Some(runtime)) = (workspace, runtime) {
+        runtime
+            .api_key
+            .as_ref()
+            .map(|key| decrypt_api_key(key, workspace.layout(), reference))
+            .transpose()?
+    } else {
+        None
+    };
+    let provider = reference.split('/').next().unwrap_or_default();
+    Ok(saved_key
+        .or_else(|| crate::config::string(config, &["providers", provider, "apiKey"]))
+        .or_else(environment_api_key))
+}
+
+pub(crate) fn non_empty_env_var(name: &str) -> Option<String> {
+    env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+pub(crate) fn environment_api_key() -> Option<String> {
+    ["ZVEC_GREP_API_KEY", "DASHSCOPE_API_KEY", "QWEN_API_KEY"]
+        .into_iter()
+        .find_map(non_empty_env_var)
 }
 
 fn load_credentials_key(

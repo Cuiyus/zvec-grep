@@ -67,7 +67,7 @@ pub(crate) async fn index_setup(mut options: IndexSetupOptions) -> Result<IndexS
                 || options.credential_available
                 || config::string(&config, &["providers", provider, "apiKey"])
                     .is_some_and(|key| !key.trim().is_empty())
-                || super::service::environment_api_key().is_some(),
+                || crate::workspace::credentials::environment_api_key().is_some(),
             download_bytes: download
                 .map(|download| download.artifacts.iter().map(|a| a.size).sum()),
         });

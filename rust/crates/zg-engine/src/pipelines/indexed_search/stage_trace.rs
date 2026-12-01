@@ -4,7 +4,7 @@ use std::{
     env,
     ffi::OsStr,
     path::PathBuf,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use super::{
@@ -13,10 +13,10 @@ use super::{
 };
 use crate::{
     api::context::stage_trace::{
-        CandidateStages, ObservedEntity, RecallAttempt, StagePoolSizes, StageRange, StageRecall,
-        StageTrace,
+        CandidateStages, ObservedEntity, RankComparison, RecallAttempt, StagePoolSizes, StageRange,
+        StageRecall, StageTrace,
     },
-    domain::{EntityId, FileId},
+    domain::{ContentKind, EntityId, FileId},
     storage::types::StorageSearchHit,
 };
 
@@ -39,6 +39,8 @@ pub(super) struct StageTraceCollector {
     paths: HashMap<FileId, String>,
     fragments: BTreeMap<String, HashSet<String>>,
     capture: StageTrace,
+    code_candidates: usize,
+    visible_code_slots: usize,
 }
 
 impl StageTraceCollector {
@@ -70,6 +72,7 @@ impl StageTraceCollector {
                 .collect(),
             sizes: StagePoolSizes::default(),
             files: BTreeMap::new(),
+            rank_comparison: None,
         };
         let mut paths = HashMap::new();
         for file in indexed.unwrap_or_default() {
@@ -98,6 +101,8 @@ impl StageTraceCollector {
             paths,
             fragments: BTreeMap::new(),
             capture,
+            code_candidates: 0,
+            visible_code_slots: 0,
         }
     }
 
@@ -159,6 +164,10 @@ impl StageTraceCollector {
     pub(super) fn loaded(&mut self, hits: &[SearchHit]) {
         self.capture.sizes.loaded = hits.len();
         for (position, hit) in hits.iter().enumerate() {
+            if hit.entity.content().kind() == ContentKind::Code {
+                self.code_candidates += 1;
+                self.visible_code_slots += usize::from(position < self.capture.limit);
+            }
             if let Some(stages) = self.stages(hit.file.id(), hit.entity.id()) {
                 stages.loaded_rrf_rank = Some(position + 1);
                 // Static ranking preserves these positions except where code hits are reordered.
@@ -177,7 +186,24 @@ impl StageTraceCollector {
         }
     }
 
-    pub(super) fn finish(mut self, hits: &[SearchHit]) -> StageTrace {
+    pub(super) fn compare_rules(&mut self, hits: &[SearchHit], elapsed: Duration) {
+        for hit in hits {
+            if let Some(stages) = self.stages(hit.file.id(), hit.entity.id()) {
+                stages.rules_rank = Some(hit.rank);
+            }
+        }
+        self.capture.rank_comparison = Some(RankComparison {
+            code_candidates: self.code_candidates,
+            visible_code_slots: self.visible_code_slots,
+            rules_ms: elapsed.as_secs_f64() * 1_000.0,
+            candidate_ms: 0.0,
+        });
+    }
+
+    pub(super) fn finish(mut self, hits: &[SearchHit], elapsed: Duration) -> StageTrace {
+        if let Some(comparison) = &mut self.capture.rank_comparison {
+            comparison.candidate_ms = elapsed.as_secs_f64() * 1_000.0;
+        }
         self.capture.sizes.selected = hits.len();
         for hit in hits {
             if let Some(stages) = self.stages(hit.file.id(), hit.entity.id()) {

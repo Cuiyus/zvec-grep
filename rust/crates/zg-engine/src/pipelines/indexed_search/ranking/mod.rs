@@ -1,7 +1,10 @@
 //! Rerank recalled code within the positions assigned to code by fusion.
 mod paths;
 mod query;
+mod remote;
 mod support;
+
+pub(super) use remote::{CodeReranker, rank_remote};
 
 use std::{cmp::Ordering, collections::HashMap};
 
@@ -93,24 +96,8 @@ fn rank_with_policy(
     policy: Policy,
     observation: Option<&mut StageTraceCollector>,
 ) -> Vec<SearchHit> {
-    let result_count = limit.min(hits.len());
-    let is_code = |hit: &SearchHit| hit.entity.content().kind() == ContentKind::Code;
-    // Stage diagnostics also report static ranks below the result cutoff.
-    let slot_count = if observation.is_some() {
-        hits.len()
-    } else {
-        result_count
-    };
-    let code_ranks: Vec<_> = hits
-        .iter()
-        .take(slot_count)
-        .enumerate()
-        .filter_map(|(index, hit)| is_code(hit).then_some(index + 1))
-        .collect();
-
-    // Only the visible positions are fixed. Any recalled code hit can fill them.
+    let (code_ranks, visible) = code_slots(&hits, limit, observation.is_some());
     let mut ranked_code = Vec::new();
-    let visible = code_ranks.partition_point(|rank| *rank <= result_count);
     if visible > 0 {
         let code = hits.extract_if(.., |hit| is_code(hit)).collect();
         let (query, scored) = score_code(code, routes, filter, maximum_rrf, policy);
@@ -123,6 +110,29 @@ fn rank_with_policy(
         }
         ranked_code = select(scored, &query, &code_ranks[..visible], policy);
     }
+    fill_slots(hits, ranked_code, limit)
+}
+
+fn is_code(hit: &SearchHit) -> bool {
+    hit.entity.content().kind() == ContentKind::Code
+}
+
+fn code_slots(hits: &[SearchHit], limit: usize, observe_all: bool) -> (Vec<usize>, usize) {
+    // Both rankers fill the same visible positions from the entire loaded code pool.
+    // Stage diagnostics also need the positions below the result cutoff.
+    let slot_count = if observe_all { hits.len() } else { limit };
+    let ranks: Vec<_> = hits
+        .iter()
+        .take(slot_count)
+        .enumerate()
+        .filter_map(|(index, hit)| is_code(hit).then_some(index + 1))
+        .collect();
+    let visible = ranks.partition_point(|rank| *rank <= limit);
+    (ranks, visible)
+}
+
+fn fill_slots(hits: Vec<SearchHit>, ranked_code: Vec<SearchHit>, limit: usize) -> Vec<SearchHit> {
+    let result_count = limit.min(hits.len() + ranked_code.len());
     let mut ranked_code = ranked_code.into_iter().peekable();
     let mut documents = hits.into_iter();
     (1..=result_count)
@@ -141,6 +151,13 @@ fn rank_with_policy(
         .collect()
 }
 
+fn query_text(routes: &[ResolvedSearchRoute]) -> String {
+    let mut queries: Vec<_> = routes.iter().map(|route| route.query.as_str()).collect();
+    queries.sort_unstable();
+    queries.dedup();
+    queries.join("\n")
+}
+
 fn score_code(
     hits: Vec<SearchHit>,
     routes: &[ResolvedSearchRoute],
@@ -148,10 +165,7 @@ fn score_code(
     maximum_rrf: f64,
     policy: Policy,
 ) -> (QueryFeatures, Vec<Scored>) {
-    let mut queries = routes.iter().map(|r| r.query.as_str()).collect::<Vec<_>>();
-    queries.sort_unstable();
-    queries.dedup();
-    let query = QueryFeatures::new(&queries.join("\n"));
+    let query = QueryFeatures::new(&query_text(routes));
     let mut overrides = Roles::overrides(&query, filter);
     let roles = hits
         .iter()

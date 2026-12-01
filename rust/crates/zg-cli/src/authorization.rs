@@ -122,6 +122,7 @@ pub fn use_fts_only(request: &mut zg_engine::api::context::ContextOptions) {
     request.refresh = Some(RefreshPolicy::Off);
     request.auto_update = false;
     request.allow_remote = false;
+    request.rerank_model = None;
 }
 
 fn label(value: &str, limit: usize) -> String {
@@ -159,6 +160,7 @@ mod tests {
                 ..Default::default()
             },
             fuse: true,
+            rerank_model: Some("qwen3.7-text-rerank".into()),
             refresh: Some(RefreshPolicy::Wait),
             ..ContextOptions::default()
         };
@@ -182,6 +184,7 @@ mod tests {
         assert_eq!(request.filter.globs[0].pattern, "*.rs");
         assert!(request.fuse);
         assert!(!request.auto_update && !request.allow_remote);
+        assert!(request.rerank_model.is_none());
         assert_eq!(request.refresh, Some(RefreshPolicy::Off));
     }
 

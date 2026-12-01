@@ -72,7 +72,7 @@ PR comparisons enable capture automatically. For a single-version run, enable `g
 | Gold covered by index | Gold has a searchable indexed Entity. |
 | Gold recalled by FTS / Vector | Coverage in the route's complete recall pool, across adaptive attempts. |
 | Before rule ranking (RRF) | Gold within Top K of the loaded candidate pool in RRF order. |
-| After rule ranking (actual) | Gold within the actual Top K after static rules and same-file decay. |
+| After ranking (actual) | Gold within the returned Top K after the selected ranker. The default applies static rules and same-file decay. |
 
 Both ranking rows use the **same loaded pool**, with K = 10. Rules act on the full pool before selecting results. The HTML also shows candidate-pool sizes and per-call Gold ranks; complete intermediate Gold coverage remains in `gold-stages.json`.
 
@@ -126,6 +126,22 @@ Fresh corpus indexing dominates remote API load, even with few queries. BEIR bui
 </details>
 
 ## Replay saved evidence
+
+### Comparing rules with Qwen reranking
+
+In a maintainer's manual **Retrieval-only** run, enable `compare_rankers` and leave embedding set to `local`. This option builds the selected workflow commit. A 15-search SWE-QA20 smoke test must reach the model before the four frozen suites start. The runner uses the existing `QWEN_EMBEDDING_API_KEY` secret and `QWEN_EMBEDDING_ENDPOINT` variable, and grants the reranker access in each isolated benchmark workspace.
+
+Each call runs the current rules and `qwen3.7-text-rerank` on one loaded pool. The model scores every code candidate when the top ten contain code. Its input is the original query and the workspace-relative path and source prefix of each code entity. Each prefix has a 4,096-byte cap. For large requests the engine divides the remaining byte budget among candidates, allowing at least 256 source bytes per candidate when available. Non-code positions keep their fusion order. Document-only queries therefore serve as controls. Model errors fail the search.
+
+The `retrieval-results/paired/` artifacts give File and Entity Hit@1, Recall@10 and MRR@10 for both rankings, example queries and per-selector timings. Each query needs five verified paired calls with known ranks for every target at the reported level. Reports list the scored denominator and calls without paired evidence. Timing excludes recall, candidate loading and the baseline input copy. Successful calls that bypassed the model are counted separately. Use the raw MCP evidence to diagnose failed calls.
+
+To run locally, set `ZG_COMPARE_RANKERS=1`, `ZVEC_GREP_RERANK_MODEL=qwen3.7-text-rerank`, `ZVEC_GREP_ENDPOINT` and `ZVEC_GREP_API_KEY` in the suite runner's environment. Run the existing SWE-QA20 or expansion command with `--gold-stages` and a fresh output directory, then run:
+
+```sh
+node benchmarks/zg-retrieval/rank-comparison.mjs RUN_DIR/gold-stages.json RUN_DIR/paired
+```
+
+### Rescoring public responses
 
 Download `retrieval-zg-evidence`, then use the matching scorer checkout:
 

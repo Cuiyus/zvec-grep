@@ -28,7 +28,7 @@ export const GOLD_STAGES = [
   {
     id: "actual_top10",
     parent: "loaded",
-    label: "After rule ranking (actual)",
+    label: "After ranking (actual)",
   },
 ];
 
@@ -253,6 +253,9 @@ function scoreTarget(capture, target, level, useBytes, sourceOffset) {
     selected: bestRank(loaded, at("final_rank")),
     rrf_top10: bestRank(loaded, at("loaded_rrf_rank"), LIMIT),
     actual_top10: bestRank(loaded, at("final_rank"), LIMIT),
+    ...(capture.rank_comparison
+      ? { rules: bestRank(loaded, at("rules_rank"), LIMIT) }
+      : {}),
     static: bestRank(loaded, at("static_rank")),
   };
 }
@@ -267,6 +270,9 @@ export function scoreGoldStages({
   qualification,
   useBytes = false,
   sourceOffsets = {},
+  query = pair.query,
+  modelCallFailure,
+  unavailableReason,
 }) {
   let state =
     capture != null
@@ -274,7 +280,7 @@ export function scoreGoldStages({
         ? "observed"
         : "index_unobserved"
       : "unobserved";
-  let error;
+  let error = modelCallFailure?.message ?? unavailableReason;
   const targetEntries = ["file", "entity"].flatMap((level) =>
     pair[`${level}_targets`].map((target) => ({ level, target })),
   );
@@ -316,6 +322,7 @@ export function scoreGoldStages({
           .filter(({ ranked }) => ranked)
           .map(({ id }) => id),
         "static",
+        ...(capture?.rank_comparison ? ["rules"] : []),
       ].map((key) => [key, stages[key]?.rank ?? "unobserved"]),
     );
     return {
@@ -334,9 +341,13 @@ export function scoreGoldStages({
     qualification,
     state,
     error,
+    ...(modelCallFailure ? { model_call_failure: modelCallFailure } : {}),
     index_read_ms: capture?.index_read_ms ?? null,
     sizes: capture?.sizes ?? null,
     routes: capture?.routes ?? null,
+    ...(capture?.rank_comparison
+      ? { rank_comparison: capture.rank_comparison, query }
+      : {}),
     targets,
   };
 }

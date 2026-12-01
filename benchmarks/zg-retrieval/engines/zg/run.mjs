@@ -28,7 +28,10 @@ import {
   repositorySlug,
   inside,
 } from "../../core/lib.mjs";
-import { embeddingRuntime } from "../../core/embedding.mjs";
+import {
+  embeddingRuntime,
+  rerankGrantArguments,
+} from "../../core/embedding.mjs";
 import { stageTraceEnvironment } from "../../core/gold-stage-capture.mjs";
 import { aggregate } from "./report.mjs";
 import { NativeIndexProductError, snapshotIndex } from "./snapshot.mjs";
@@ -403,6 +406,9 @@ async function runRepository({ suite, repo, tasks, candidate, options }) {
         env,
         cwd: root,
       });
+    const rankGrant = rerankGrantArguments(root, env);
+    if (rankGrant.length)
+      await runCandidate(candidate, rankGrant, { env, cwd: root });
     phase = "snapshot";
     await snapshotIndex({
       cli: candidate.cli,

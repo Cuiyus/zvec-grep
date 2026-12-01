@@ -28,7 +28,10 @@ import {
   summarizeRepeatedQuality,
 } from "../../metrics/repetitions.mjs";
 import { markdownReport } from "../../reports/zg.mjs";
-import { readStageTrace } from "../../core/gold-stage-capture.mjs";
+import {
+  readStageTrace,
+  verifiedRerankFailure,
+} from "../../core/gold-stage-capture.mjs";
 import { scoreGoldStages } from "../../metrics/gold-stages.mjs";
 import { writeGoldStages } from "../../reports/gold-stages.mjs";
 import { summarizeIndexCounts } from "../../core/index-counts.mjs";
@@ -363,6 +366,7 @@ export async function aggregate(directory, { expectedTasks } = {}) {
       if (call.harness_error) callInvalid.push(call.harness_error);
       let score;
       let stageCapture = null;
+      let modelCallFailure = null;
       let visibleOutputBytes = null;
       try {
         assert.equal(
@@ -379,6 +383,12 @@ export async function aggregate(directory, { expectedTasks } = {}) {
         );
         const response = await readJson(path);
         stageCapture = readStageTrace(response);
+        if (
+          !call.transport_error &&
+          !call.preparation_error &&
+          !call.harness_error
+        )
+          modelCallFailure = verifiedRerankFailure(response);
         if (
           Array.isArray(response?.content) &&
           response.content.every(
@@ -416,6 +426,20 @@ export async function aggregate(directory, { expectedTasks } = {}) {
             mode: call.mode,
             repetition: call.repetition,
             qualification: goldStageQualification(pair),
+            modelCallFailure:
+              score.execution_status === "product_error"
+                ? modelCallFailure
+                : null,
+            unavailableReason:
+              score.execution_status === "harness_invalid"
+                ? "harness evidence invalid"
+                : call.preparation_error
+                  ? "preparation failed before the search"
+                  : call.transport_error
+                    ? "MCP transport failed"
+                    : score.execution_status === "product_error"
+                      ? "MCP product error"
+                      : undefined,
           }),
         );
       }

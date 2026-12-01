@@ -78,7 +78,9 @@ test("Retrieval-only retains its reusable and manual candidate/embedding inputs"
     6,
   );
   assert.match(reusableGoldStages, /^ {8}type: boolean$/m);
-  assert.equal((dispatch.match(/^ {6}[a-z_]+:$/gm) ?? []).length, 3);
+  assert.match(block(dispatch, "compare_rankers", 6), /^ {8}default: false$/m);
+  assert.doesNotMatch(block(workflow, "workflow_call", 2), /compare_rankers/);
+  assert.equal((dispatch.match(/^ {6}[a-z_]+:$/gm) ?? []).length, 4);
   const files = await readdir(new URL(".github/workflows/", repository));
   assert.deepEqual(
     files.filter((file) => /^retrieval.*\.ya?ml$/.test(file)).sort(),
@@ -202,7 +204,7 @@ test("version comparison keeps artifact namespaces separate and uses local model
 });
 
 test("local embedding is the default and remote Qwen credentials stay scoped to execution", () => {
-  assert.match(jobs.authorize, /Check remote embedding configuration/);
+  assert.match(jobs.authorize, /Check remote model configuration/);
   assert.match(jobs.authorize, /if: inputs\.embedding == 'remote'/);
   assert.match(jobs.authorize, /secrets\.QWEN_EMBEDDING_API_KEY/);
   assert.match(jobs.authorize, /vars\.QWEN_EMBEDDING_ENDPOINT/);
@@ -259,10 +261,13 @@ test("the four suites run in independent jobs using one candidate package", asyn
   assert.ok(runner);
   assert.doesNotMatch(
     runner,
-    /--(?:modes|preview)\b|RETRIEVAL_MODES|inputs\.(?!gold_stages\b)/,
+    /--(?:modes|preview)\b|RETRIEVAL_MODES|inputs\.(?!(?:gold_stages|compare_rankers)\b)/,
   );
   for (const suite of ["sweqa", "beir", "duretrieval", "quarry"]) {
-    assert.match(jobs[suite], /inputs\.gold_stages && '--gold-stages'/);
+    assert.match(
+      jobs[suite],
+      /\(inputs\.gold_stages \|\| inputs\.compare_rankers\) && '--gold-stages'/,
+    );
     assert.match(jobs[suite], /gold-stages\.json/);
   }
   assert.doesNotMatch(runner, /--repository\b/);
@@ -314,9 +319,15 @@ test("the selected source is built from rust/ and exact-commit package caching b
   assert.match(job, /uses: \.\/\.github\/actions\/rust-candidate-package/);
   assert.match(
     job,
-    /candidate_repository: \$\{\{ inputs\.candidate_repository \|\| \(inputs\.candidate_ref == 'main' && 'zvec-ai\/zvec-grep' \|\| github\.repository\) \}\}/,
+    /candidate_repository: \$\{\{ inputs\.compare_rankers && github\.repository \|\| inputs\.candidate_repository \|\| \(inputs\.candidate_ref == 'main' && 'zvec-ai\/zvec-grep' \|\| github\.repository\) \}\}/,
   );
-  assert.match(job, /candidate_ref: \$\{\{ inputs\.candidate_ref \}\}/);
+  assert.match(
+    job,
+    /candidate_ref: \$\{\{ inputs\.compare_rankers && needs\.authorize\.outputs\.harness-commit \|\| inputs\.candidate_ref \}\}/,
+  );
+  const smoke = steps(job).find((entry) => entry.includes("--tasks reflex:6"));
+  assert.match(smoke, /if: inputs\.compare_rankers/);
+  assert.match(smoke, /rank-comparison\.mjs.*--smoke/);
   assert.match(job, /cache_namespace: retrieval-rust/);
   assert.match(
     job,
@@ -442,16 +453,17 @@ test("one final page combines all suite reports after successful or failed jobs"
       .filter((entry) => entry.includes("$GITHUB_STEP_SUMMARY"))
       .map((entry) => ({ name, entry })),
   );
-  assert.equal(publishers.length, 5);
+  assert.equal(publishers.length, 6);
   assert.deepEqual(
     publishers.map((entry) => entry.name),
-    ["sweqa", "beir", "duretrieval", "quarry", "results"],
+    ["sweqa", "beir", "duretrieval", "quarry", "results", "results"],
   );
   for (const publisher of publishers)
     assert.match(publisher.entry, /if:.*always\(\)/);
   assert.match(publishers[0].entry, /summary\.md/);
-  assert.match(publishers[4].entry, /summary\.md/);
-  assert.match(publishers[4].entry, /missing results are not zero scores/);
+  assert.match(publishers[4].entry, /rank-comparison\.md/);
+  assert.match(publishers[5].entry, /summary\.md/);
+  assert.match(publishers[5].entry, /missing results are not zero scores/);
 });
 
 const scriptStart = action.indexOf("        script: |\n");

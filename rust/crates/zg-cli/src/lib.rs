@@ -146,7 +146,7 @@ pub struct AuthArgs {
 #[derive(Debug, Subcommand)]
 pub enum AuthAction {
     Grant {
-        #[arg(long, value_parser = ["embedding"], required = true)]
+        #[arg(long, value_parser = ["embedding", "rerank"], required = true)]
         capability: String,
         #[arg(long, value_parser = ["workspace"], required = true)]
         scope: String,

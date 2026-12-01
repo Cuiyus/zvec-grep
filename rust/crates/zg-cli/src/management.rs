@@ -300,6 +300,10 @@ pub fn write_authorization_status(
     terminal: bool,
 ) -> io::Result<()> {
     let theme = StatusTheme::new(color, terminal);
+    let includes_rerank = status
+        .grants
+        .iter()
+        .any(|grant| grant.capability == "rerank");
     if terminal {
         crate::write_message(
             &mut writer,
@@ -310,6 +314,8 @@ pub fn write_authorization_status(
             },
             if status.grants.is_empty() {
                 "Remote embedding is not authorized"
+            } else if includes_rerank {
+                "Remote model access authorized"
             } else {
                 "Remote embedding authorized"
             },
@@ -347,6 +353,8 @@ pub fn write_authorization_status(
         "{}",
         if status.grants.is_empty() {
             theme.warning("○ Remote Embedding is not authorized")
+        } else if includes_rerank {
+            theme.success("✓ Remote model access is authorized")
         } else {
             theme.success("✓ Remote Embedding is authorized")
         },
@@ -653,6 +661,7 @@ mod tests {
             root: "/workspace".into(),
             path: "/workspace/.zvec-grep/authorization.json".into(),
             grants: vec![AuthorizationGrantStatus {
+                capability: "embedding".into(),
                 model: "qwen/text-embedding-v4".into(),
                 endpoint: "https://provider.test:8443/v1/embeddings".into(),
                 endpoint_host: "provider.test:8443".into(),

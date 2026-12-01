@@ -7,10 +7,11 @@ import { performance } from "node:perf_hooks";
 import { parseArgs } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { fileHash, run, writeJson } from "../core/io.mjs";
-import { embeddingRuntime } from "../core/embedding.mjs";
+import { embeddingRuntime, rerankGrantArguments } from "../core/embedding.mjs";
 import {
   stageTraceEnvironment,
   readStageTrace,
+  verifiedRerankFailure,
 } from "../core/gold-stage-capture.mjs";
 import { scoreGoldStages } from "../metrics/gold-stages.mjs";
 import {
@@ -451,6 +452,9 @@ async function runGroup(pilot, group, candidate, options, report, mcp) {
         cwd: root,
         env,
       });
+    const rankGrant = rerankGrantArguments(root, env);
+    if (rankGrant.length)
+      await run(candidate.cli, rankGrant, { env, cwd: root });
     const before = await snapshotIndex({
       cli: candidate.cli,
       root,
@@ -508,6 +512,7 @@ async function runGroup(pilot, group, candidate, options, report, mcp) {
           const args = searchArguments(task, root, mode);
           const started = performance.now();
           let response;
+          let modelCallFailure;
           let error = null;
           let parsedItems = null;
           try {
@@ -516,6 +521,7 @@ async function runGroup(pilot, group, candidate, options, report, mcp) {
               undefined,
               { timeout: 120_000 },
             );
+            modelCallFailure = verifiedRerankFailure(response);
             assert.notEqual(response.isError, true, "MCP product error");
             const parsed = parseVisibleResponse(response);
             validateSearchRoute(parsed.items, mode);
@@ -562,6 +568,9 @@ async function runGroup(pilot, group, candidate, options, report, mcp) {
             latency_ms: latency,
             items: parsedItems,
             raw_sha256: await fileHash(raw),
+            ...(modelCallFailure
+              ? { model_call_failure: modelCallFailure }
+              : {}),
             error,
           });
           if (error)
@@ -788,9 +797,21 @@ export async function main(args = process.argv.slice(2)) {
             pair,
             items: call?.items ?? [],
             taskId: row.task_id,
+            query: row.query,
             mode: row.mode,
             repetition,
             qualification: "diagnostic",
+            modelCallFailure:
+              row.group_integrity === "verified"
+                ? call?.model_call_failure
+                : null,
+            unavailableReason: !call
+              ? "missing search call"
+              : row.group_integrity !== "verified"
+                ? "group integrity unverified"
+                : call.status === "failed"
+                  ? call.error
+                  : undefined,
             useBytes: true,
             sourceOffsets: report.gold_stage_source_offsets[row.corpus_id],
           }),

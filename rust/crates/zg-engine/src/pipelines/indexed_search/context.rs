@@ -17,6 +17,7 @@ use crate::{
         },
     },
     domain::{Content, Range, Workspace},
+    models::RemoteReranker,
 };
 
 use super::pipeline::{
@@ -156,6 +157,7 @@ pub(crate) async fn context_from_index(
         request.groups.clone()
     };
     let limit = context_group_limit(options.limit, groups.len());
+    let reranker = RemoteReranker::for_context(workspace, options)?;
     let mut searches = Vec::with_capacity(groups.len());
     for group in &groups {
         searches.push(
@@ -170,6 +172,9 @@ pub(crate) async fn context_from_index(
                 },
                 storage,
                 embedding_models,
+                reranker
+                    .as_ref()
+                    .map(|ranker| ranker as &dyn super::ranking::CodeReranker),
             )
             .await?,
         );

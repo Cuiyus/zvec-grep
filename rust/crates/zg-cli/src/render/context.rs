@@ -663,6 +663,9 @@ fn trace(item: &ContextItem) -> Option<String> {
     if let Some(ranking) = &trace.ranking {
         parts.push(format!("reranked #{}", ranking.rank));
     }
+    if let Some(ranking) = &trace.remote_ranking {
+        parts.push(format!("{} #{}", ranking.model, ranking.rank));
+    }
     Some(parts.join("; "))
 }
 

@@ -42,15 +42,21 @@ on:
         description: Capture Gold coverage at search stages in all four suites
         type: boolean
         default: false
+      compare_rankers:
+        description: Compare rules and Qwen reranking on the same pool using the selected harness commit and local embedding
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 env:
   RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
+  ZG_COMPARE_RANKERS: ${{ inputs.compare_rankers && '1' || '0' }}
+  ZVEC_GREP_RERANK_MODEL: ${{ inputs.compare_rankers && 'qwen3.7-text-rerank' || 'rules' }}
 
 concurrency:
-  group: retrieval-only-${{ github.ref }}-${{ inputs.candidate_ref }}-${{ inputs.embedding }}-${{ inputs.artifact_prefix || 'retrieval' }}
+  group: retrieval-only-${{ github.ref }}-${{ inputs.candidate_ref }}-${{ inputs.embedding }}-${{ inputs.artifact_prefix || 'retrieval' }}-${{ inputs.compare_rankers || false }}
   cancel-in-progress: true
 
 jobs:
@@ -66,12 +72,16 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/retrieval-authorize
         id: access
-      - name: Check remote embedding configuration
-        if: inputs.embedding == 'remote'
+      - name: Check remote model configuration
+        if: inputs.embedding == 'remote' || inputs.compare_rankers
         env:
           ZVEC_GREP_API_KEY: ${{ secrets.QWEN_EMBEDDING_API_KEY }}
           ZVEC_GREP_ENDPOINT: ${{ vars.QWEN_EMBEDDING_ENDPOINT }}
         run: |
+          if [[ "$ZG_COMPARE_RANKERS" == 1 && "$RETRIEVAL_EMBEDDING" != local ]]; then
+            echo 'The paired ranking comparison requires local embedding.'
+            exit 1
+          fi
           test -n "$ZVEC_GREP_API_KEY" || { echo 'QWEN_EMBEDDING_API_KEY secret is missing'; exit 1; }
           test -n "$ZVEC_GREP_ENDPOINT" || { echo 'QWEN_EMBEDDING_ENDPOINT variable is missing'; exit 1; }
       - name: Freeze the selected benchmark harness
@@ -114,9 +124,29 @@ jobs:
         id: rust-candidate
         uses: ./.github/actions/rust-candidate-package
         with:
-          candidate_repository: ${{ inputs.candidate_repository || (inputs.candidate_ref == 'main' && 'zvec-ai/zvec-grep' || github.repository) }}
-          candidate_ref: ${{ inputs.candidate_ref }}
+          candidate_repository: ${{ inputs.compare_rankers && github.repository || inputs.candidate_repository || (inputs.candidate_ref == 'main' && 'zvec-ai/zvec-grep' || github.repository) }}
+          candidate_ref: ${{ inputs.compare_rankers && needs.authorize.outputs.harness-commit || inputs.candidate_ref }}
           cache_namespace: retrieval-rust
+      - name: Verify paired ranking on a frozen SWE-QA20 question
+        if: inputs.compare_rankers
+        env:
+          ZVEC_GREP_API_KEY: ${{ secrets.QWEN_EMBEDDING_API_KEY }}
+          ZVEC_GREP_ENDPOINT: ${{ vars.QWEN_EMBEDDING_ENDPOINT }}
+          CANDIDATE_COMMIT: ${{ steps.rust-candidate.outputs.commit }}
+        run: |
+          node benchmarks/zg-retrieval/run.mjs --tasks reflex:6 --gold-stages \
+            --package "$RUNNER_TEMP/rust-package-cache/candidate.tgz" --candidate-commit "$CANDIDATE_COMMIT" \
+            --output "$RUNNER_TEMP/rank-smoke" --corpus "$RUNNER_TEMP/smoke-corpus"
+          node benchmarks/zg-retrieval/rank-comparison.mjs "$RUNNER_TEMP/rank-smoke/gold-stages.json" "$RUNNER_TEMP/rank-smoke" --smoke
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.access.outcome == 'success' && inputs.compare_rankers && steps.rust-candidate.outcome == 'success'
+        with:
+          name: retrieval-rank-smoke
+          path: |
+            ${{ runner.temp }}/rank-smoke/report.json
+            ${{ runner.temp }}/rank-smoke/rank-comparison.*
+            ${{ runner.temp }}/rank-smoke/**/raw/*.json
+          retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
           name: package-${{ inputs.artifact_prefix || 'retrieval' }}-candidate
@@ -165,7 +195,7 @@ jobs:
             --corpus "$RUNNER_TEMP/corpus" \
             --model-cache "$RUNNER_TEMP/model-cache" \
             --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
-            ${{ inputs.gold_stages && '--gold-stages' || '' }}
+            ${{ (inputs.gold_stages || inputs.compare_rankers) && '--gold-stages' || '' }}
       - name: Build the SWE-QA20 conclusion report
         if: ${{ always() && steps.access.outcome == 'success' }}
         run: |
@@ -253,7 +283,7 @@ jobs:
             --output "$RUNNER_TEMP/beir" \
             --model-cache "$RUNNER_TEMP/beir-model-cache" \
             --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
-            ${{ inputs.gold_stages && '--gold-stages' || '' }}
+            ${{ (inputs.gold_stages || inputs.compare_rankers) && '--gold-stages' || '' }}
       - name: Publish BEIR results for this job
         if: ${{ always() && steps.access.outcome == 'success' }}
         run: |
@@ -331,7 +361,7 @@ jobs:
             --output "$RUNNER_TEMP/duretrieval" \
             --model-cache "$RUNNER_TEMP/duretrieval-model-cache" \
             --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
-            ${{ inputs.gold_stages && '--gold-stages' || '' }}
+            ${{ (inputs.gold_stages || inputs.compare_rankers) && '--gold-stages' || '' }}
       - name: Publish DuRetrieval results for this job
         if: ${{ always() && steps.access.outcome == 'success' }}
         run: |
@@ -402,7 +432,7 @@ jobs:
             --output "$RUNNER_TEMP/quarry" \
             --model-cache "$RUNNER_TEMP/quarry-model-cache" \
             --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
-            ${{ inputs.gold_stages && '--gold-stages' || '' }}
+            ${{ (inputs.gold_stages || inputs.compare_rankers) && '--gold-stages' || '' }}
       - name: Publish Quarry results for this job
         if: ${{ always() && steps.access.outcome == 'success' }}
         run: |
@@ -499,6 +529,19 @@ jobs:
             --duretrieval "$RUNNER_TEMP/results-input/duretrieval/report.json" \
             --quarry "$RUNNER_TEMP/results-input/quarry/report.json" \
             --output "$RUNNER_TEMP/retrieval-results"
+      - name: Score paired same-pool ranking
+        if: always() && steps.access.outcome == 'success' && inputs.compare_rankers
+        run: |
+          failed=0
+          for suite in zg beir duretrieval quarry; do
+            out="$RUNNER_TEMP/retrieval-results/paired/$suite"
+            node benchmarks/zg-retrieval/rank-comparison.mjs "$RUNNER_TEMP/results-input/$suite/gold-stages.json" "$out" || failed=1
+            if [[ -f "$out/rank-comparison.md" ]]; then
+              echo "## $suite" >> "$GITHUB_STEP_SUMMARY"
+              cat "$out/rank-comparison.md" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          exit "$failed"
       - name: Publish the unified results page
         if: ${{ always() && steps.access.outcome == 'success' }}
         run: |
@@ -517,6 +560,7 @@ jobs:
             ${{ runner.temp }}/retrieval-results/summary.md
             ${{ runner.temp }}/retrieval-results/summary.json
             ${{ runner.temp }}/retrieval-results/reports/
+            ${{ runner.temp }}/retrieval-results/paired/
           if-no-files-found: error
           overwrite: true
           retention-days: 14

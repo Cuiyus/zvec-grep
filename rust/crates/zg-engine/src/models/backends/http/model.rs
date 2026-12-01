@@ -73,7 +73,7 @@ impl HttpEmbeddingModel {
         Ok(Self {
             info,
             descriptor,
-            transport: HttpTransport::new(endpoint, authorization, timeout)?,
+            transport: HttpTransport::new("embedding", endpoint, authorization, timeout)?,
         })
     }
 }

@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    env, fmt,
+    fmt,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -37,7 +37,10 @@ use crate::{
     utils::{directory_exists, resolve_directory},
     workspace::{
         CURRENT_INDEX_VERSION,
-        credentials::{decrypt_api_key, delete_credentials_key, encrypt_api_key},
+        credentials::{
+            decrypt_api_key, delete_credentials_key, encrypt_api_key, non_empty_env_var,
+            provider_api_key,
+        },
         find_nearest_workspace,
         index::{
             discard_build, drop_index_storage, prepare_build, publish_build, recover_build,
@@ -937,34 +940,7 @@ pub(in crate::pipelines) fn resolve_remote_api_key(
             }
         };
     }
-    if let Some(key) = explicit_key {
-        return Ok(Some(key.to_owned()));
-    }
-    let saved_key = if let (Some(workspace), Some(runtime)) = (workspace, saved_runtime) {
-        runtime
-            .api_key
-            .as_ref()
-            .map(|key| decrypt_api_key(key, workspace.layout(), reference))
-            .transpose()?
-    } else {
-        None
-    };
-    Ok(saved_key
-        .or_else(|| crate::config::string(config, &["providers", provider, "apiKey"]))
-        .or_else(environment_api_key))
-}
-
-fn non_empty_env_var(name: &str) -> Option<String> {
-    env::var(name)
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-}
-
-pub(in crate::pipelines) fn environment_api_key() -> Option<String> {
-    ["ZVEC_GREP_API_KEY", "DASHSCOPE_API_KEY", "QWEN_API_KEY"]
-        .into_iter()
-        .find_map(non_empty_env_var)
+    provider_api_key(config, reference, workspace, saved_runtime, explicit_key)
 }
 
 pub(in crate::pipelines) fn assert_embedding_compatible(

@@ -19,6 +19,17 @@ pub struct StageTrace {
     pub(crate) routes: BTreeMap<String, StageRecall>,
     pub(crate) sizes: StagePoolSizes,
     pub(crate) files: BTreeMap<String, BTreeMap<String, ObservedEntity>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rank_comparison: Option<RankComparison>,
+}
+
+/// Both selectors receive the same loaded hits, before the result cutoff.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct RankComparison {
+    pub(crate) code_candidates: usize,
+    pub(crate) visible_code_slots: usize,
+    pub(crate) rules_ms: f64,
+    pub(crate) candidate_ms: f64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -30,6 +41,8 @@ pub(crate) struct CandidateStages {
     pub(crate) loaded_range: Option<StageRange>,
     pub(crate) static_rank: Option<usize>,
     pub(crate) final_rank: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rules_rank: Option<usize>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

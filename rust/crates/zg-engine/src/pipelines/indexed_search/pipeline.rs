@@ -168,17 +168,19 @@ struct InternalEvidence {
     rank: usize,
 }
 
-pub(crate) async fn search_workspace_index(
+pub(super) async fn search_workspace_index(
     workspace_root: &Path,
     plan: SearchPlan,
     storage: &dyn SearchStorage,
     embedding_models: &[&dyn SearchEmbeddingRuntime],
+    reranker: Option<&dyn super::ranking::CodeReranker>,
 ) -> Result<SearchPlanResult, EngineError> {
     search_with_stage_trace(
         workspace_root,
         plan,
         storage,
         embedding_models,
+        reranker,
         configured_paths().as_ref(),
     )
     .await
@@ -189,6 +191,7 @@ async fn search_with_stage_trace(
     plan: SearchPlan,
     storage: &dyn SearchStorage,
     embedding_models: &[&dyn SearchEmbeddingRuntime],
+    reranker: Option<&dyn super::ranking::CodeReranker>,
     watched: Option<&HashSet<PathBuf>>,
 ) -> Result<SearchPlanResult, EngineError> {
     if embedding_models.len() > 1 {
@@ -264,21 +267,21 @@ async fn search_with_stage_trace(
     if let Some(observation) = observation.as_mut() {
         observation.loaded(&hits);
     }
-    let ranking_started = Instant::now();
     let maximum_rrf = build_recall_routes(&routes, filter.as_ref(), plan.prefer_symbol)
         .iter()
         .map(|_| 1.0 / (RRF_K + 1.0))
         .sum();
-    let hits = super::ranking::rank(
+    let (hits, ranking_duration) = select_hits(
         hits,
         &routes,
         &plan.filter,
         maximum_rrf,
         limit,
         observation.as_mut(),
-    );
-    let ranking_duration = ranking_started.elapsed();
-    let stage_trace = observation.map(|observation| observation.finish(&hits));
+        reranker,
+    )
+    .await?;
+    let stage_trace = observation.map(|observation| observation.finish(&hits, ranking_duration));
 
     Ok(SearchPlanResult {
         routes,
@@ -295,6 +298,33 @@ async fn search_with_stage_trace(
             timing("search_total", total_started.elapsed()),
         ],
     })
+}
+
+async fn select_hits(
+    hits: Vec<SearchHit>,
+    routes: &[ResolvedSearchRoute],
+    filter: &QueryFilter,
+    maximum_rrf: f64,
+    limit: usize,
+    mut observation: Option<&mut StageTraceCollector>,
+    reranker: Option<&dyn super::ranking::CodeReranker>,
+) -> Result<(Vec<SearchHit>, std::time::Duration), EngineError> {
+    if reranker.is_some()
+        && let Some(observation) = observation.as_deref_mut()
+        && std::env::var_os("ZG_COMPARE_RANKERS").is_some_and(|value| value == "1")
+    {
+        let baseline = hits.clone();
+        let started = Instant::now();
+        let baseline = super::ranking::rank(baseline, routes, filter, maximum_rrf, limit, None);
+        observation.compare_rules(&baseline, started.elapsed());
+    }
+    let started = Instant::now();
+    let selected = if let Some(ranker) = reranker {
+        super::ranking::rank_remote(hits, routes, limit, observation, ranker).await?
+    } else {
+        super::ranking::rank(hits, routes, filter, maximum_rrf, limit, observation)
+    };
+    Ok((selected, started.elapsed()))
 }
 
 fn resolve_routes(routes: &[SearchRoute]) -> Result<Vec<ResolvedSearchRoute>, EngineError> {
@@ -675,6 +705,7 @@ fn candidate_to_hit(
         trace: trace.then_some(SearchHitTrace {
             recall: candidate.recall,
             ranking: None,
+            remote_ranking: None,
             fusion: SearchFusionTrace {
                 rank: candidate.rank,
                 score: candidate.score,
@@ -1196,7 +1227,7 @@ mod tests {
         }]);
         request.limit = Some(1);
         let root = tempfile::tempdir().expect("workspace");
-        let result = search_workspace_index(root.path(), request, &storage, &[])
+        let result = search_workspace_index(root.path(), request, &storage, &[], None)
             .await
             .expect("search");
         assert_eq!(result.hits[0].entity.id(), &definition_id);
@@ -1275,6 +1306,7 @@ mod tests {
                     request.clone(),
                     &storage,
                     &[&model],
+                    None,
                 )
                 .await
                 .expect("mixed search");
@@ -1335,6 +1367,7 @@ mod tests {
             ]),
             &storage,
             &[&model],
+            None,
         )
         .await
         .expect("hybrid search");
@@ -1427,6 +1460,7 @@ mod tests {
                     &storage,
                     &[&model],
                     None,
+                    None,
                 )
                 .await
                 .expect("ordinary search");
@@ -1435,6 +1469,7 @@ mod tests {
                     request,
                     &storage,
                     &[&model],
+                    None,
                     Some(&watched),
                 )
                 .await
@@ -1582,6 +1617,7 @@ mod tests {
             plan,
             &storage,
             &[&FixtureModel::new()],
+            None,
         )
         .await
         .expect("search");
@@ -1651,7 +1687,7 @@ mod tests {
             query: "guide".into(),
         }]);
         request.limit = Some(1);
-        let result = search_workspace_index(Path::new("/workspace"), request, &storage, &[])
+        let result = search_workspace_index(Path::new("/workspace"), request, &storage, &[], None)
             .await
             .expect("search");
         let [hit] = result.hits.as_slice() else {
@@ -1684,7 +1720,8 @@ mod tests {
                 mode: SearchRouteMode::Fts,
                 query: "query".to_owned(),
             }]);
-            let result = search_workspace_index(Path::new("/workspace"), plan, &storage, &[]).await;
+            let result =
+                search_workspace_index(Path::new("/workspace"), plan, &storage, &[], None).await;
             if missing {
                 assert!(result.expect("interrupted replacement").hits.is_empty());
             } else {
@@ -1773,10 +1810,15 @@ mod tests {
             query: "Service".to_owned(),
         }]);
         query.prefer_symbol = true;
-        let error =
-            search_workspace_index(Path::new("/workspace"), query, &storage, &[&first, &second])
-                .await
-                .expect_err("multiple models are unsupported");
+        let error = search_workspace_index(
+            Path::new("/workspace"),
+            query,
+            &storage,
+            &[&first, &second],
+            None,
+        )
+        .await
+        .expect_err("multiple models are unsupported");
         assert!(error.message().contains("only one embedding model"));
         assert!(first.calls.lock().expect("first model calls").is_empty());
         assert!(second.calls.lock().expect("second model calls").is_empty());
@@ -1823,7 +1865,7 @@ mod tests {
         plan.filter.included_formats = vec![FileFormat::Rust];
         plan.prefer_symbol = true;
 
-        let result = search_workspace_index(Path::new("/workspace"), plan, &storage, &[])
+        let result = search_workspace_index(Path::new("/workspace"), plan, &storage, &[], None)
             .await
             .expect("filtered search");
 

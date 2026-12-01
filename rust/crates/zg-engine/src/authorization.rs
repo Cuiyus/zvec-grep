@@ -44,6 +44,7 @@ pub struct AuthorizationStatus {
 /// A remote destination approved for a workspace.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AuthorizationGrantStatus {
+    pub capability: String,
     pub model: String,
     pub endpoint: String,
     pub endpoint_host: String,
@@ -124,7 +125,7 @@ fn authorization_for_manifest(
     if approved_destination(&root, &model, &endpoint, &options.authorized_remote)
         || read_grants(&root)?
             .iter()
-            .any(|g| g.model == model && g.endpoint == endpoint)
+            .any(|g| g.capability == "embedding" && g.model == model && g.endpoint == endpoint)
     {
         return Ok(None);
     }
@@ -432,6 +433,58 @@ pub fn grant(
     status(&root)
 }
 
+/// Approves one workspace to send queries and candidate text to a reranking model.
+///
+/// # Errors
+/// Returns errors for unsupported models, invalid destinations, or inaccessible grants.
+pub fn grant_rerank(
+    root: &Path,
+    model: Option<&str>,
+    endpoint: Option<&str>,
+) -> Result<(), EngineError> {
+    use crate::domain::model::reranking::{QWEN_RERANK_MODEL, rerank_endpoint};
+    if model != Some(QWEN_RERANK_MODEL) {
+        return Err(EngineError::invalid_argument(
+            "Rerank authorization requires --embedding qwen3.7-text-rerank",
+        ));
+    }
+    let endpoint = rerank_endpoint(endpoint.ok_or_else(|| {
+        EngineError::invalid_argument("Rerank authorization requires --endpoint")
+    })?)?;
+    persist_grant(Grant {
+        version: 1,
+        root: root_path(root)?,
+        username: authorization_username()?,
+        capability: "rerank".into(),
+        scope: "workspace".into(),
+        model: QWEN_RERANK_MODEL.into(),
+        endpoint: endpoint.into(),
+    })
+}
+
+pub(crate) fn require_rerank(
+    root: &Path,
+    endpoint: &reqwest::Url,
+    once: bool,
+) -> Result<(), EngineError> {
+    use crate::domain::model::reranking::QWEN_RERANK_MODEL;
+    if once {
+        return Ok(());
+    }
+    let root = fs::canonicalize(root).map_err(io)?;
+    if read_grants(&root)?.iter().any(|grant| {
+        grant.capability == "rerank"
+            && grant.model == QWEN_RERANK_MODEL
+            && grant.endpoint == endpoint.as_str()
+    }) {
+        return Ok(());
+    }
+    Err(EngineError::permission_denied(format!(
+        "Remote reranking sends query and candidate text to {endpoint}. Run zg --auth grant \"{}\" --capability rerank --scope workspace --embedding {QWEN_RERANK_MODEL} --endpoint \"{endpoint}\", or pass --allow-remote for this command.",
+        root.display()
+    )))
+}
+
 fn persist_grant(grant: Grant) -> Result<(), EngineError> {
     let layout = WorkspaceLayout::new(grant.root.join(".zvec-grep"))?;
     ensure_directory(layout.storage_dir())?;
@@ -441,7 +494,11 @@ fn persist_grant(grant: Grant) -> Result<(), EngineError> {
         "authorization.grant",
     )?;
     let mut grants = read_grants(&grant.root)?;
-    grants.retain(|previous| previous.model != grant.model || previous.endpoint != grant.endpoint);
+    grants.retain(|previous| {
+        previous.capability != grant.capability
+            || previous.model != grant.model
+            || previous.endpoint != grant.endpoint
+    });
     grants.push(grant);
     let bytes = serde_json::to_vec_pretty(&grants).map_err(json)?;
     atomic_write(layout.authorization_path(), &bytes)?;
@@ -471,7 +528,7 @@ fn read_grants(root: &Path) -> Result<Vec<Grant>, EngineError> {
         .filter(|grant| grant.root == root && grant.username == username)
         .map(|grant| {
             if grant.version != 1
-                || grant.capability != "embedding"
+                || !matches!(grant.capability.as_str(), "embedding" | "rerank")
                 || grant.scope != "workspace"
             {
                 return Err(EngineError::permission_denied(format!(
@@ -496,6 +553,7 @@ pub fn status_snapshot(root: &Path) -> Result<AuthorizationStatus, EngineError> 
             let endpoint_host = reqwest::Url::parse(&grant.endpoint)
                 .map_or_else(|_| grant.endpoint.clone(), |url| format_endpoint_host(&url));
             AuthorizationGrantStatus {
+                capability: grant.capability,
                 model: grant.model,
                 endpoint: grant.endpoint,
                 endpoint_host,
@@ -623,7 +681,7 @@ pub(crate) fn require(
     let root = fs::canonicalize(root).map_err(io)?;
     if read_grants(&root)?
         .iter()
-        .any(|g| g.model == model && g.endpoint == endpoint)
+        .any(|g| g.capability == "embedding" && g.model == model && g.endpoint == endpoint)
     {
         return Ok(());
     }
@@ -982,6 +1040,52 @@ mod tests {
         assert_eq!(grants[0].model, "qwen/text-embedding-v4");
         assert_eq!(grants[0].endpoint, "https://provider.test/embeddings");
         assert_eq!(fs::read(&path).expect("unchanged manifest"), bytes);
+    }
+
+    #[test]
+    fn rerank_grants_bind_workspace_model_endpoint_and_capability() {
+        use crate::domain::model::reranking::{QWEN_RERANK_MODEL, rerank_endpoint};
+        let Some(root) = isolated_authorization_root(
+            "authorization::tests::rerank_grants_bind_workspace_model_endpoint_and_capability",
+        ) else {
+            return;
+        };
+        let original = "https://fixture.test/compatible-mode/v1/embeddings";
+        let endpoint = rerank_endpoint(original).expect("endpoint");
+        assert_eq!(
+            endpoint.as_str(),
+            "https://fixture.test/compatible-api/v1/reranks"
+        );
+        grant(&root, Some("qwen/qwen3.7-text-embedding"), Some(original)).expect("embedding grant");
+        assert_eq!(
+            require_rerank(&root, &endpoint, false)
+                .expect_err("no rerank permission")
+                .code(),
+            EngineError::PERMISSION_DENIED
+        );
+        grant_rerank(&root, Some(QWEN_RERANK_MODEL), Some(original)).expect("rerank grant");
+        require_rerank(&root, &endpoint, false).expect("correct destination");
+        assert!(
+            require_rerank(
+                &root,
+                &rerank_endpoint("https://other.test/v1").expect("URL"),
+                false
+            )
+            .is_err()
+        );
+        assert!(require(&root, QWEN_RERANK_MODEL, endpoint.as_str(), false).is_err());
+        assert!(grant_rerank(&root, Some("unknown"), Some(original)).is_err());
+        let other = tempfile::tempdir().expect("other root");
+        assert!(require_rerank(other.path(), &endpoint, false).is_err());
+        assert_eq!(status_snapshot(&root).expect("status").grants.len(), 2);
+        for url in [
+            "http://bad.test/v1",
+            "https://bad.test/v1?key=avoid",
+            "https://user@bad.test/v1",
+            "https://bad.test/unknown",
+        ] {
+            assert!(rerank_endpoint(url).is_err());
+        }
     }
 
     #[test]

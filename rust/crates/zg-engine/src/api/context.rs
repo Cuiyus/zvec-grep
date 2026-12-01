@@ -91,7 +91,10 @@ pub mod options {
         /// Maximum time to wait for workspace admission, in milliseconds (default: 30 seconds).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub lock_timeout_ms: Option<u64>,
-        /// Allows remote embedding for this operation without persisting a grant.
+        /// Optional remote ranking model selected by the caller for this query.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub rerank_model: Option<String>,
+        /// Allows remote model calls for this operation without persisting a grant.
         #[serde(default)]
         pub allow_remote: bool,
         /// Exact destinations approved by interactive consent for this operation.
@@ -175,6 +178,9 @@ pub mod options {
                 follow: false,
                 embedding_concurrency: None,
                 lock_timeout_ms: None,
+                // Capture at request construction. A resident server must honor the
+                // caller's selection, including an absent model (the rule-based ranker).
+                rerank_model: std::env::var("ZVEC_GREP_RERANK_MODEL").ok(),
                 allow_remote: false,
                 authorized_remote: Vec::new(),
                 api_key: None,
@@ -326,7 +332,17 @@ pub mod result {
         /// Rule scores are not calibrated relevance probabilities.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub ranking: Option<SearchRankingTrace>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub remote_ranking: Option<RemoteRankingTrace>,
         pub final_selection: SearchFinalTrace,
+    }
+
+    /// Model score and group-local rank when remote reranking selected a code entity.
+    #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+    pub struct RemoteRankingTrace {
+        pub model: String,
+        pub score: f64,
+        pub rank: usize,
     }
 
     /// Explains rule scoring and the state when an entity was selected.

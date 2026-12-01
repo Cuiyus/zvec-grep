@@ -108,8 +108,7 @@ pub(crate) use embedding::EmbeddingModelInfo;
 pub(crate) use embedding::EmbeddingPurpose;
 pub(crate) use embedding::EmbeddingResult;
 
-mod reranking;
-#[allow(unused_imports)] // Reserved for the first reranking backend.
+pub(crate) mod reranking;
 pub(crate) use reranking::RerankScore;
 
 #[cfg(test)]

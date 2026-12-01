@@ -11,6 +11,7 @@ mod transformers;
 
 pub(super) use factory::create_embedding_model;
 pub(super) use factory::create_layout_model;
+pub(super) use qwen::QwenRerank;
 
 #[cfg(test)]
 pub(super) use transformers::TransformersEmbeddingModel;

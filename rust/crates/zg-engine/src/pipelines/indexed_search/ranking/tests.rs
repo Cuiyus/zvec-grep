@@ -66,7 +66,7 @@ fn document(id: &str, file_id: u32, path: &str, score: f64, rank: usize) -> Sear
     )
 }
 
-fn fixture_hit(
+pub(super) fn fixture_hit(
     id: &str,
     file_id: u32,
     path: &str,
@@ -116,6 +116,7 @@ fn fixture_hit(
                 forced: false,
             },
             ranking: None,
+            remote_ranking: None,
             final_selection: SearchFinalTrace {
                 returned_by_limit: true,
                 cutoff_rank: 10,
@@ -137,6 +138,125 @@ fn run(query: &str, hits: Vec<SearchHit>, filter: &QueryFilter, limit: usize) ->
         limit,
         None,
     )
+}
+
+struct FixtureReranker {
+    scores: Option<Vec<crate::domain::model::RerankScore>>,
+}
+
+#[async_trait::async_trait]
+impl CodeReranker for FixtureReranker {
+    fn model(&self) -> &'static str {
+        "fixture"
+    }
+
+    async fn scores(
+        &self,
+        query: &str,
+        documents: &[String],
+    ) -> crate::EngineResult<Vec<crate::domain::model::RerankScore>> {
+        assert_eq!(query, "needle");
+        assert_eq!(documents, ["a.rs\nsource", "b.rs\nsource", "c.rs\nsource"]);
+        self.scores
+            .clone()
+            .ok_or_else(|| crate::EngineError::cancelled("model request cancelled"))
+    }
+}
+
+#[tokio::test]
+async fn remote_ranking_uses_the_full_code_pool_and_preserves_document_slots_and_rrf_ties() {
+    use crate::domain::model::RerankScore;
+    let hits = vec![
+        document("guide", 1, "guide.md", 1.0, 1),
+        hit("first", 2, "a.rs", 0.9, 2, None),
+        hit("second", 3, "b.rs", 0.8, 3, None),
+        document("details", 4, "details.md", 0.7, 4),
+        hit("third", 5, "c.rs", 0.6, 5, None),
+    ];
+    let routes =
+        [ContextRouteMode::Fts, ContextRouteMode::Vector].map(|mode| ResolvedSearchRoute {
+            id: "route".into(),
+            mode,
+            query: "needle".into(),
+        });
+    let model = FixtureReranker {
+        scores: Some(vec![
+            RerankScore {
+                index: 2,
+                score: 1.0,
+            },
+            RerankScore {
+                index: 1,
+                score: 0.0,
+            },
+            RerankScore {
+                index: 0,
+                score: -0.0,
+            },
+        ]),
+    };
+    let ranked = rank_remote(hits.clone(), &routes, 4, None, &model)
+        .await
+        .expect("ranked");
+    assert_eq!(
+        ranked
+            .iter()
+            .map(|h| h.entity.id().as_str())
+            .collect::<Vec<_>>(),
+        ["guide", "third", "first", "details"]
+    );
+    assert_eq!(ranked[0].score, 1.0);
+    assert_eq!(ranked[3].score, 0.7);
+    assert!(
+        ranked[0]
+            .trace
+            .as_ref()
+            .expect("document trace")
+            .remote_ranking
+            .is_none()
+    );
+    let trace = ranked[1].trace.as_ref().expect("code trace");
+    assert_eq!(trace.fusion.rank, 5);
+    assert_eq!(trace.final_selection.cutoff_rank, 4);
+    assert!(trace.ranking.is_none());
+    let selected = trace.remote_ranking.as_ref().expect("remote trace");
+    assert_eq!(
+        (selected.model.as_str(), selected.score, selected.rank),
+        ("fixture", 1.0, 2)
+    );
+
+    let model = FixtureReranker { scores: None };
+    let docs_only = rank_remote(hits.clone(), &routes, 1, None, &model)
+        .await
+        .expect("no remote call");
+    assert_eq!(docs_only[0].entity.id().as_str(), "guide");
+    let cancelled = rank_remote(hits.clone(), &routes, 2, None, &model)
+        .await
+        .expect_err("no fallback");
+    assert_eq!(cancelled.code(), crate::EngineError::CANCELLED);
+    for scores in [
+        repeated_scores(0, 1.0, 2),
+        repeated_scores(0, 1.0, 3),
+        repeated_scores(3, 1.0, 3),
+        repeated_scores(0, f32::NAN, 3),
+    ] {
+        let invalid = FixtureReranker {
+            scores: Some(scores),
+        };
+        assert!(
+            rank_remote(hits.clone(), &routes, 2, None, &invalid)
+                .await
+                .is_err()
+        );
+    }
+}
+
+fn repeated_scores(
+    index: usize,
+    score: f32,
+    count: usize,
+) -> Vec<crate::domain::model::RerankScore> {
+    vec![crate::domain::model::RerankScore { index, score }; count]
 }
 
 #[test]

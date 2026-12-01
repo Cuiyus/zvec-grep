@@ -321,12 +321,20 @@ async fn execute_plan(plan: CliPlan) -> Result<ExitCode, Box<dyn Error>> {
                 )?;
                 return Ok(ExitCode::SUCCESS);
             }
-            if matches!(args.action, zg_cli::AuthAction::Grant { .. }) {
-                zg_engine::authorization::grant(
-                    root,
-                    args.embedding.as_deref(),
-                    args.endpoint.as_deref(),
-                )?;
+            if let zg_cli::AuthAction::Grant { capability, .. } = &args.action {
+                if capability == "rerank" {
+                    zg_engine::authorization::grant_rerank(
+                        root,
+                        args.embedding.as_deref(),
+                        args.endpoint.as_deref(),
+                    )?;
+                } else {
+                    zg_engine::authorization::grant(
+                        root,
+                        args.embedding.as_deref(),
+                        args.endpoint.as_deref(),
+                    )?;
+                }
             }
             let status = zg_engine::authorization::status_snapshot(root)?;
             zg_cli::write_authorization_status(
