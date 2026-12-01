@@ -195,7 +195,7 @@ impl QueryFeatures {
             let bonus = if query_name.contains("::") && query_name == qualified {
                 ("qualified_exact", 0.35)
             } else if query_name == name && informative(&query_name) {
-                ("exact", 0.25)
+                ("exact", 0.125)
             } else if query_name.to_lowercase() == name.to_lowercase() && informative(&query_name) {
                 ("case_folded", 0.10)
             } else {

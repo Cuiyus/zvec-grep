@@ -340,7 +340,7 @@ fn caller_questions_preserve_exact_names_and_skip_the_definition_bonus() {
         assert!(features.usages, "{query}");
         assert_eq!(
             features.symbol_bonus(&function),
-            ("exact", 0.25, 0.0),
+            ("exact", 0.125, 0.0),
             "{query}"
         );
     }
