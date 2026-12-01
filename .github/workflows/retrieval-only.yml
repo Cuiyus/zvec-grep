@@ -84,6 +84,9 @@ jobs:
           fi
           test -n "$ZVEC_GREP_API_KEY" || { echo 'QWEN_EMBEDDING_API_KEY secret is missing'; exit 1; }
           test -n "$ZVEC_GREP_ENDPOINT" || { echo 'QWEN_EMBEDDING_ENDPOINT variable is missing'; exit 1; }
+          if [[ "$ZG_COMPARE_RANKERS" == 1 ]]; then
+            node benchmarks/zg-retrieval/check-rerank.mjs
+          fi
       - name: Freeze the selected benchmark harness
         id: harness
         run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

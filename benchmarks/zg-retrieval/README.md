@@ -129,7 +129,7 @@ Fresh corpus indexing dominates remote API load, even with few queries. BEIR bui
 
 ### Comparing rules with Qwen reranking
 
-In a maintainer's manual **Retrieval-only** run, enable `compare_rankers` and leave embedding set to `local`. This option builds the selected workflow commit. A 15-search SWE-QA20 smoke test must reach the model before the four frozen suites start. The runner uses the existing `QWEN_EMBEDDING_API_KEY` secret and `QWEN_EMBEDDING_ENDPOINT` variable, and grants the reranker access in each isolated benchmark workspace.
+In a maintainer's manual **Retrieval-only** run, enable `compare_rankers` and leave embedding set to `local`. The workflow verifies access with two synthetic documents, builds the selected workflow commit, then requires a successful 15-search SWE-QA20 smoke test before the four frozen suites start. On a failed service probe it checks the native rerank and configured embedding endpoints on the same origin where applicable. The runner uses the existing `QWEN_EMBEDDING_API_KEY` secret and `QWEN_EMBEDDING_ENDPOINT` variable, and grants the reranker access in each isolated benchmark workspace.
 
 Each call runs the current rules and `qwen3.7-text-rerank` on one loaded pool. The model scores every code candidate when the top ten contain code. Its input is the original query and the workspace-relative path and source prefix of each code entity. Each prefix has a 4,096-byte cap. For large requests the engine divides the remaining byte budget among candidates, allowing at least 256 source bytes per candidate when available. Non-code positions keep their fusion order. Document-only queries therefore serve as controls. Model errors fail the search.
 
