@@ -40,16 +40,14 @@ impl RemoteReranker {
         // Resolve the same Qwen provider key and endpoint used by remote embedding,
         // even when the retrieval index itself uses local embeddings.
         let config = config::read()?;
-        let saved = workspace
-            .index()
-            .descriptor()
-            .and_then(|index| index.embedding_configs().get(QWEN_EMBEDDING_REF));
+        let index = workspace.index().descriptor();
+        let saved = index.and_then(|index| index.embedding_configs().get(QWEN_EMBEDDING_REF));
+        let embedding_provider =
+            index.map(|index| index.default_embedding_model().model().provider());
+        let (request_endpoint, request_key) = qwen_overrides(embedding_provider, options);
         let embedding_endpoint = authorization::remote_endpoint(
             QWEN_EMBEDDING_REF,
-            options
-                .endpoint
-                .as_deref()
-                .or_else(|| saved.and_then(|runtime| runtime.endpoint.as_deref())),
+            request_endpoint.or_else(|| saved.and_then(|runtime| runtime.endpoint.as_deref())),
         )?;
         let endpoint = rerank_endpoint(&embedding_endpoint)?;
         authorization::require_rerank(workspace.source_root(), &endpoint, options.allow_remote)?;
@@ -58,7 +56,7 @@ impl RemoteReranker {
             QWEN_EMBEDDING_REF,
             Some(workspace),
             saved,
-            options.api_key.as_deref(),
+            request_key,
         )?
         .ok_or_else(|| {
             EngineError::permission_denied(
@@ -84,5 +82,39 @@ impl RemoteReranker {
         self.backend
             .scores(query, documents, self.signal.as_ref())
             .await
+    }
+}
+
+/// Query overrides belong to the index embedding provider; only Qwen settings can
+/// supply the reranking service's destination and credentials.
+fn qwen_overrides<'a>(
+    embedding_provider: Option<&str>,
+    options: &'a ContextOptions,
+) -> (Option<&'a str>, Option<&'a str>) {
+    if embedding_provider == Some("qwen") {
+        (options.endpoint.as_deref(), options.api_key.as_deref())
+    } else {
+        (None, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rerank_never_reuses_third_party_endpoint_or_key_overrides() {
+        let options = ContextOptions {
+            endpoint: Some("https://configured.test/v1".into()),
+            api_key: Some("provider-specific-test-key".into()),
+            ..Default::default()
+        };
+        for provider in [Some("http"), Some("local"), None] {
+            assert_eq!(qwen_overrides(provider, &options), (None, None));
+        }
+        assert_eq!(
+            qwen_overrides(Some("qwen"), &options),
+            (options.endpoint.as_deref(), options.api_key.as_deref())
+        );
     }
 }
