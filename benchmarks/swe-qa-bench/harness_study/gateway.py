@@ -14,6 +14,24 @@ from zg_bench.core.protocol import model_request_spec
 from zg_bench.settings import BENCHMARK_SEED
 
 
+def has_installer_guidance(messages):
+    phrases = (
+        "Choose the evidence source before the retrieval mode.",
+        "Follow the connected zvec-grep MCP server instructions and the zvec_grep_search tool description",
+    )
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") not in ("system", "developer", "user"):
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            content = "".join(part["text"] for part in content
+                              if isinstance(part, dict) and part.get("type") in ("text", "input_text")
+                              and isinstance(part.get("text"), str))
+        if isinstance(content, str) and any(phrase in content for phrase in phrases):
+            return True
+    return False
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -43,6 +61,9 @@ class Gateway:
                 gate.handle(self)
 
         self.server = ThreadingHTTPServer((self.bind_host, 0), Handler)
+        # Join request handlers on exit, including upstream requests that outlive a
+        # cancelled client. The final usage ledger then covers the whole trial.
+        self.server.daemon_threads = False
         self.base_url = f"http://{self.bind_host}:{self.server.server_port}/v1"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -76,6 +97,7 @@ class Gateway:
         row = {
             "start_time": time.time(),
             "request_model": data.get("model"),
+            "installer_guidance_present": has_installer_guidance(data.get("messages") or []),
             "response_models": [],
             "catalog": [t["function"]["name"] for t in data.get("tools") or [] if isinstance(t, dict) and isinstance(t.get("function"), dict) and t["function"].get("name")],
             "observed_results": [m.get("tool_call_id") for m in data.get("messages", []) if m.get("role") == "tool"],
@@ -101,6 +123,10 @@ class Gateway:
             data["reasoning_effort"] = self.spec.reasoning_effort
         if data.get("stream"):
             data["stream_options"] = {**(data.get("stream_options") or {}), "include_usage": True}
+        row["generation"] = {
+            key: data[key] for key in ("temperature", "seed", "enable_thinking", "max_tokens", "reasoning_effort")
+            if key in data
+        }
         req = Request(self.upstream, data=json.dumps(data).encode(), headers={
             "Content-Type": "application/json", "Authorization": "Bearer " + self.api_key,
             "Accept": "text/event-stream" if data.get("stream") else "application/json",

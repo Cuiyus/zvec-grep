@@ -1,13 +1,15 @@
-"""The workflow must wire the selected Rust package into each paired run."""
+"""The pilot qualifies one image pair per client for the paired 19-task study."""
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -22,60 +24,142 @@ class BenchmarkWorkflowTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.workflow = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
 
-    def test_selected_rust_package_reaches_each_pair(self) -> None:
-        package = self.workflow["jobs"]["package-candidate"]
-        pair = self.workflow["jobs"]["run-pair"]
+        spec = importlib.util.spec_from_file_location(
+            "study_plan", ROOT / ".github/scripts/harbor-study-plan.py"
+        )
+        cls.planner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.planner)
+
+    def test_successful_pilot_builds_the_pair_once_from_the_workflow_source(
+        self,
+    ) -> None:
+        jobs = self.workflow["jobs"]
+        package = jobs["package-candidate"]
         build = next(
-            step for step in package["steps"] if step.get("id") == "rust-candidate"
+            s
+            for s in package["steps"]
+            if s.get("uses") == "./.github/actions/rust-candidate-package"
         )
-        self.assertEqual(build["uses"], "./.github/actions/rust-candidate-package")
-        self.assertEqual(build["with"]["candidate_ref"], "${{ inputs.candidate_ref }}")
+        self.assertEqual(build["with"]["candidate_ref"], "${{ github.sha }}")
+        self.assertEqual(package["if"], "inputs.stage == 'pilot'")
+        image = jobs["image"]
+        self.assertEqual(image["needs"], "package-candidate")
         self.assertEqual(
-            package["outputs"]["candidate-commit"],
-            "${{ steps.rust-candidate.outputs.commit }}",
+            set(image["strategy"]["matrix"]["harness"]), set(self.planner.HARNESSES)
         )
-        self.assertIn("package-candidate", pair["needs"])
-        pair_commands = "\n".join(step.get("run", "") for step in pair["steps"])
-        self.assertIn("rust-package-cache.mjs verify", pair_commands)
-        self.assertIn("needs.package-candidate.outputs.candidate-commit", pair_commands)
-        self.assertIn(
-            '--zvec-grep-package "$RUNNER_TEMP/package/candidate.tgz"', pair_commands
+        commands = "\n".join(s.get("run", "") for s in image["steps"])
+        self.assertIn("rust-package-cache.mjs verify", commands)
+        self.assertIn("BASE_IMAGE=$tag:baseline", commands)
+        self.assertIn('docker save "$tag:baseline" "$tag:zg"', commands)
+        measure = jobs["measure"]
+        download = next(
+            s
+            for s in measure["steps"]
+            if s.get("uses", "").startswith("actions/download-artifact@")
         )
-
-    def test_task_scope_and_trial_count_use_versioned_data(self) -> None:
-        config = json.loads((BENCHMARK / "ci-config.json").read_text())
-        trials = config["trials_per_profile"]
-        self.assertIs(type(trials), int)
-        self.assertGreater(trials, 0)
-        self.assertEqual(config["max_retries"], 2)
         self.assertEqual(
-            config["embedding_models"],
-            {
-                "local": "local/potion-code-16m-v2",
-                "remote": "qwen/qwen3.7-text-embedding",
-            },
+            download["with"]["name"], "harbor-client-${{ matrix.harness }}"
         )
-        workflow_text = WORKFLOW.read_text()
-        self.assertIn("benchmarks/swe-qa-bench/ci-config.json", workflow_text)
-        self.assertNotIn("SWE_QA_TRIALS_PER_PROFILE", workflow_text)
-        self.assertNotIn("SWE_QA_MAX_RETRIES", workflow_text)
+        self.assertEqual(download["with"]["run-id"], "${{ env.IMAGE_RUN }}")
 
-        embedding = self.workflow["on"]["workflow_dispatch"]["inputs"]["embedding"]
-        self.assertEqual(embedding["default"], "local")
-        self.assertEqual(set(embedding["options"]), set(config["embedding_models"]))
-        validate = self.workflow["jobs"]["validate"]
-        self.assertEqual(
-            validate["outputs"]["embedding-model"],
-            "${{ steps.embedding.outputs.model }}",
-        )
-        pair_commands = "\n".join(
-            step.get("run", "") for step in self.workflow["jobs"]["run-pair"]["steps"]
-        )
-        self.assertIn('trials="$(jq -r \'.trials_per_profile\' "$config")"', pair_commands)
-        self.assertIn('--n-attempts "$trials"', pair_commands)
-        self.assertIn('--embedding-model "$EMBEDDING_MODEL"', pair_commands)
-        self.assertIn('--embedding-endpoint "$ZVEC_GREP_ENDPOINT"', pair_commands)
+    def test_all_formal_trial_identities_occur_once(self) -> None:
+        config = {
+            "STAGE": "pilot",
+            "HARNESS": "all",
+            "ONE_MODEL": "",
+            "SHARDS": "all",
+            "TRIALS": "1,2,3",
+            "IMAGE_RUN": "",
+            "GITHUB_SHA": "revision",
+            "GITHUB_REPOSITORY": "repo",
+        }
+        rows, trials = self.planner.plan(config)
+        clients_and_models = {(r["harness"], r["model"]) for r in rows}
+        self.assertEqual(len(rows), len(clients_and_models))
+        self.assertEqual(len(rows), 20)
+        self.assertEqual(trials, "1")
+        identities = []
+        with patch.object(self.planner, "verify_pilot"):
+            for harness in self.planner.HARNESSES:
+                rows, trials = self.planner.plan(
+                    dict(config, STAGE="full", HARNESS=harness, IMAGE_RUN="123")
+                )
+                self.assertEqual(len(rows), 76)
+                self.assertEqual({r["shard"] for r in rows}, set(range(19)))
+                for row in rows:
+                    for number in trials.split(","):
+                        for arm in ("baseline", "zg"):
+                            identities.append(
+                                (harness, row["model"], row["shard"], number, arm)
+                            )
+        self.assertEqual(len(identities), 2280)
+        self.assertEqual(len(set(identities)), len(identities))
 
+    def test_pilot_identity_and_recovery_selections(self) -> None:
+        config = {
+            "STAGE": "full",
+            "HARNESS": "codex",
+            "ONE_MODEL": "qwen4-max",
+            "SHARDS": "0-1,18",
+            "TRIALS": "2",
+            "IMAGE_RUN": "123",
+            "GITHUB_SHA": "rev",
+            "GITHUB_REPOSITORY": "repo",
+        }
+        pilot = {
+            "head_sha": "rev",
+            "path": ".github/workflows/swe-qa-bench.yml",
+            "display_title": "Harbor study / pilot / all",
+            "event": "workflow_dispatch",
+            "conclusion": "success",
+        }
+        with patch.object(subprocess, "check_output", return_value=json.dumps(pilot)):
+            rows, trials = self.planner.plan(config)
+            self.assertEqual([row["shard"] for row in rows], [0, 1, 18])
+            self.assertEqual({r["model"] for r in rows}, {"qwen4-max"})
+            self.assertEqual(trials, "2")
+            for changes in (
+                {"TRIALS": "2,2"},
+                {"SHARDS": "1,1"},
+                {"SHARDS": "18-19"},
+                {"SHARDS": "3-0"},
+                {"ONE_MODEL": "other"},
+                {"HARNESS": "all"},
+                {"STAGE": "pilot"},
+                {"IMAGE_RUN": "invalid"},
+            ):
+                with self.subTest(changes=changes), self.assertRaises(ValueError):
+                    self.planner.plan({**config, **changes})
+        for mismatch in (
+            {"head_sha": "other"},
+            {"conclusion": "failure"},
+            {"event": "push"},
+            {"display_title": "Harbor study / full / codex"},
+            {"path": "wrong.yml"},
+        ):
+            with (
+                patch.object(
+                    subprocess,
+                    "check_output",
+                    return_value=json.dumps({**pilot, **mismatch}),
+                ),
+                self.subTest(mismatch=mismatch),
+                self.assertRaises(ValueError),
+            ):
+                self.planner.plan(config)
+
+    def test_archives_scanned_evidence_after_measurement_failures(self) -> None:
+        steps = self.workflow["jobs"]["measure"]["steps"]
+        scan = next(s for s in steps if s.get("id") == "scan")
+        upload = next(
+            s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@")
+        )
+        self.assertIn("always()", scan["if"])
+        self.assertIn("python3 -m zg_bench.ci.secret_scan", scan["run"])
+        self.assertIn("steps.scan.outcome == 'success'", upload["if"])
+        self.assertIn("github.run_attempt", upload["with"]["name"])
+
+    def test_versioned_task_scopes(self) -> None:
         selection_path = BENCHMARK / "zg_bench/swe_qa/data/selection.json"
         selection = json.loads(selection_path.read_text())
         slugs_by_id = {
@@ -117,67 +201,6 @@ class BenchmarkWorkflowTests(unittest.TestCase):
                     json.loads(outputs["tasks"]),
                     [slugs_by_id[task_id] for task_id in expected_ids],
                 )
-
-    def test_aggregate_is_published_from_completed_tasks_after_pair_failures(
-        self,
-    ) -> None:
-        aggregate = self.workflow["jobs"]["aggregate-report"]
-        combine = next(
-            step
-            for step in aggregate["steps"]
-            if step.get("name") == "Combine reports without re-judging"
-        )
-        self.assertNotIn("if", combine)
-        self.assertIn("--allow-missing", combine["run"])
-        for step_name in (
-            "Keep the Rust package manifest with the aggregate report",
-            "Verify and archive the candidate identity",
-            "Upload aggregate report",
-        ):
-            step = next(
-                item for item in aggregate["steps"] if item.get("name") == step_name
-            )
-            self.assertNotIn("if", step)
-
-    def test_workflow_calls_testable_retry_and_secret_scan_modules(self) -> None:
-        workflow_text = WORKFLOW.read_text()
-        self.assertIn("python -m zg_bench.reports.retries", workflow_text)
-        self.assertIn("python -m zg_bench.ci.secret_scan", workflow_text)
-        self.assertNotIn("python - <<'PY'", workflow_text)
-
-    def test_reruns_validate_and_select_task_reports_before_aggregation(self) -> None:
-        pair = self.workflow["jobs"]["run-pair"]["steps"]
-        stamp = next(
-            step for step in pair if "task_reports stamp" in step.get("run", "")
-        )
-        aggregate = self.workflow["jobs"]["aggregate-report"]["steps"]
-        download = next(
-            step for step in aggregate if step.get("with", {}).get("pattern")
-        )
-        self.assertEqual(
-            download["with"]["pattern"], "swe-qa-task-report-*-${{ github.run_id }}-*"
-        )
-        self.assertNotEqual(download["with"].get("merge-multiple"), "true")
-        combine = next(
-            step
-            for step in aggregate
-            if step.get("name") == "Combine reports without re-judging"
-        )
-        self.assertEqual(stamp["env"], combine["env"])
-        self.assertIn("github.workflow_sha", stamp["env"]["BENCH_HARNESS_COMMIT"])
-        self.assertIn(
-            "needs.package-candidate.outputs.candidate-commit",
-            stamp["env"]["BENCH_CANDIDATE_COMMIT"],
-        )
-        self.assertIn("hashFiles(", stamp["env"]["BENCH_PROTOCOL_HASH"])
-        self.assertLess(
-            combine["run"].index("task_reports select"),
-            combine["run"].index("swe_qa aggregate"),
-        )
-        self.assertIn(
-            '--reports-root "$RUNNER_TEMP/selected-task-reports"', combine["run"]
-        )
-        self.assertIn("task-report-selection.json", combine["run"])
 
 
 class OfflineWorkflowTests(unittest.TestCase):

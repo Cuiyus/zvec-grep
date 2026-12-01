@@ -12,7 +12,7 @@ HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "host"
 
 
 class MCPRecorder:
-    def __init__(self, backend_port: int, trace_dir: Path):
+    def __init__(self, backend_port: int, trace_dir: Path, *, listen_port: int = 0):
         self.events = []
         self.lock = threading.Lock()
         self.path = trace_dir / "mcp.jsonl"
@@ -64,7 +64,7 @@ class MCPRecorder:
 
             do_POST = do_GET = do_DELETE = forward
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", listen_port), Handler)
         self.server.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.server.server_port}/mcp"
 

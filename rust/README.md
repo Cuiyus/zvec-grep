@@ -233,6 +233,14 @@ are rejected. Pi's built-in MCP currently needs user-managed `zg --auth grant`
 authorization for Remote Embedding; see the
 [integration guide](https://zvec.org/en/docs/zvec-grep/agents/).
 
+`zg --install --target deepseek` registers a user-level MCP client in
+`${DSH_HOME:-~/.dsh}/cordis.patch.yml` and adds retrieval instructions to
+`AGENTS.md` in the same directory. DeepSeek Harness loads this patch across
+profiles, including headless. Stdio is the default. HTTP uses the configured
+daemon URL and supports `--mcp-token-env` through dsh credential templates.
+Use `dsh --profile headless --dump-config` to inspect the composed configuration.
+Remove the integration with `zg --uninstall --target deepseek`.
+
 `ZvecGrep` is normally shared for the lifetime of a process. Workspace root is
 request state, so the same instance can serve multiple workspaces. It exposes
 typed `context`, `index`, `info`, and `drop_index` methods. It

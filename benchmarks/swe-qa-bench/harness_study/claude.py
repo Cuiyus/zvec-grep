@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import tempfile
 
 from .native_bridge import native_endpoint
 
@@ -28,15 +27,9 @@ def run(
 ) -> str:
     trace_dir.mkdir(parents=True, exist_ok=True)
     events = trace_dir / "claude.jsonl"
-    with (
-        tempfile.TemporaryDirectory(prefix="claude-trial-") as home,
-        native_endpoint("messages", model, base_url) as endpoint,
-    ):
+    with native_endpoint("messages", model, base_url) as endpoint:
         env = {
-            "HOME": home,
-            "PATH": os.environ["PATH"],
-            "LANG": "C.UTF-8",
-            "CLAUDE_CONFIG_DIR": str(Path(home) / ".claude"),
+            **os.environ,
             "ANTHROPIC_BASE_URL": endpoint,
             "ANTHROPIC_AUTH_TOKEN": "study-local",
             "ANTHROPIC_MODEL": model,
@@ -47,8 +40,6 @@ def run(
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "DISABLE_AUTOUPDATER": "1",
         }
-        servers = {} if mcp_url is None else {"zg": {"type": "http", "url": mcp_url}}
-        mcp = json.dumps({"mcpServers": servers})
         with events.open("w") as out, (trace_dir / "claude.stderr").open("w") as err:
             p = subprocess.run(
                 [
@@ -61,9 +52,6 @@ def run(
                     model,
                     "--permission-mode",
                     "bypassPermissions",
-                    "--strict-mcp-config",
-                    "--mcp-config",
-                    mcp,
                     "--disallowedTools",
                     "WebFetch",
                     "WebSearch",

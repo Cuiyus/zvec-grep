@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import tempfile
 from pathlib import Path
 
 VERSION = "0.29.0"
@@ -26,26 +25,20 @@ def run(model: str, prompt: str, workspace: Path, trace_dir: Path, base_url: str
         },
         "telemetry": {"enabled": False},
     }
-    if mcp_url is not None:
-        settings["mcpServers"] = {"zg": {"httpUrl": mcp_url, "trust": True}}
-    else:
-        settings["mcp"] = {"allowed": []}
-    with tempfile.TemporaryDirectory(prefix="qwen-study-") as home:
-        config = Path(home) / ".qwen"
-        config.mkdir()
-        (config / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
-        env = {
-            "PATH": os.environ["PATH"], "LANG": "C.UTF-8", "HOME": home,
-            "OPENAI_API_KEY": "study-local", "OPENAI_BASE_URL": base_url,
-            "OPENAI_MODEL": model,
-        }
-        with events.open("w", encoding="utf-8") as out, (trace_dir / "qwen.stderr").open("w", encoding="utf-8") as err:
-            result = subprocess.run(
-                ["qwen", "--model", model, "--approval-mode", "yolo", "--output-format", "stream-json", "-p", prompt],
-                env=env, cwd=workspace, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-            )
-        if result.returncode:
-            raise RuntimeError(f"Qwen Code exited {result.returncode}; see qwen.jsonl and qwen.stderr")
+    config_dir = Path.home() / ".qwen"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    config = config_dir / "settings.json"
+    installed = json.loads(config.read_text()) if config.exists() else {}
+    # Add the provider to the installer's real settings, including alwaysLoadTools.
+    config.write_text(json.dumps({**installed, **settings}), encoding="utf-8")
+    env = {**os.environ, "OPENAI_API_KEY": "study-local", "OPENAI_BASE_URL": base_url, "OPENAI_MODEL": model}
+    with events.open("w", encoding="utf-8") as out, (trace_dir / "qwen.stderr").open("w", encoding="utf-8") as err:
+        result = subprocess.run(
+            ["qwen", "--model", model, "--approval-mode", "yolo", "--output-format", "stream-json", "-p", prompt],
+            env=env, cwd=workspace, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+        )
+    if result.returncode:
+        raise RuntimeError(f"Qwen Code exited {result.returncode}; see qwen.jsonl and qwen.stderr")
     with events.open(encoding="utf-8") as f:
         for line in f:
             if not line.lstrip().startswith("{"):

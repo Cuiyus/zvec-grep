@@ -10,7 +10,6 @@ from pathlib import Path
 
 import yaml
 
-
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW_PATH = ROOT / ".github/workflows/swe-qa-bench.yml"
 
@@ -19,7 +18,7 @@ class ManualBenchmarkAuthorizationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.workflow = yaml.load(WORKFLOW_PATH.read_text(), Loader=yaml.BaseLoader)
-        cls.guard = cls.workflow["jobs"]["validate"]["steps"][0]
+        cls.guard = cls.workflow["jobs"]["plan"]["steps"][0]
 
     def run_guard(
         self,
@@ -29,7 +28,6 @@ class ManualBenchmarkAuthorizationTests(unittest.TestCase):
         triggering_actor: str = "rerunner",
         event: str = "workflow_dispatch",
         api_errors: tuple[str, ...] = (),
-        pr_comment: str = "false",
     ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         """Run the workflow's real Bash guard against a local permission API stub."""
         with tempfile.TemporaryDirectory() as directory:
@@ -69,11 +67,10 @@ class ManualBenchmarkAuthorizationTests(unittest.TestCase):
                 cwd=fixture,
                 env={
                     "PATH": str(fixture) + os.pathsep + "/usr/bin:/bin",
-                    "BENCH_EVENT_NAME": event,
-                    "BENCH_IS_PR_COMMENT": pr_comment,
-                    "BENCH_REPOSITORY": "fixture/benchmark",
-                    "BENCH_ACTOR": actor,
-                    "BENCH_TRIGGERING_ACTOR": triggering_actor,
+                    "GITHUB_EVENT_NAME": event,
+                    "GITHUB_REPOSITORY": "fixture/benchmark",
+                    "GITHUB_ACTOR": actor,
+                    "GITHUB_TRIGGERING_ACTOR": triggering_actor,
                     "GH_TOKEN": "local-test-token",
                     "FAKE_GH_LOG": str(log_path),
                     "FAKE_GH_ERRORS": json.dumps(api_errors),
@@ -82,6 +79,7 @@ class ManualBenchmarkAuthorizationTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 timeout=10,
+                check=False,
             )
             lookups = (
                 [json.loads(line) for line in log_path.read_text().splitlines()]
@@ -90,43 +88,25 @@ class ManualBenchmarkAuthorizationTests(unittest.TestCase):
             )
             return result, lookups
 
-    def test_only_manual_trigger_and_existing_model_choices(self) -> None:
+    def test_only_manual_dispatch_of_pilot_or_full_for_the_registered_clients(
+        self,
+    ) -> None:
+        self.assertEqual(set(self.workflow["on"]), {"workflow_dispatch"})
+        inputs = self.workflow["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual(inputs["stage"]["options"], ["pilot", "full"])
         self.assertEqual(
-            set(self.workflow["on"]), {"workflow_dispatch", "workflow_call"}
+            set(inputs["harness"]["options"]),
+            {"all", "qwen", "codex", "claude", "deepseek", "opencode"},
         )
-        model = self.workflow["on"]["workflow_dispatch"]["inputs"]["model"]
-        self.assertEqual(model["default"], "glm-5.2")
-        self.assertEqual(
-            set(model["options"]),
-            {"glm-5.2", "qwen3.7-max", "qwen3.8-max", "qwen4-max"},
-        )
-        embedding = self.workflow["on"]["workflow_dispatch"]["inputs"]["embedding"]
-        self.assertEqual(embedding["default"], "local")
-        self.assertEqual(set(embedding["options"]), {"local", "remote"})
-        self.assertEqual(
-            self.workflow["on"]["workflow_dispatch"]["inputs"]["candidate_ref"][
-                "default"
-            ],
-            "main",
-        )
+        self.assertNotIn("candidate_ref", inputs)
 
     def test_every_job_checks_current_permissions_before_checkout_or_model_secrets(
         self,
     ) -> None:
-        self.assertEqual(self.guard["name"], "Authorize benchmark run")
+        self.assertEqual(self.guard["name"], "Verify benchmark authorization")
         self.assertNotIn("if", self.guard)
         self.assertNotEqual(self.guard.get("continue-on-error"), "true")
-        self.assertEqual(
-            self.guard["env"],
-            {
-                "GH_TOKEN": "${{ github.token }}",
-                "BENCH_EVENT_NAME": "${{ github.event_name }}",
-                "BENCH_IS_PR_COMMENT": "${{ github.event_name == 'issue_comment' && github.event.action == 'created' && github.event.issue.pull_request != null }}",
-                "BENCH_REPOSITORY": "${{ github.repository }}",
-                "BENCH_ACTOR": "${{ github.actor }}",
-                "BENCH_TRIGGERING_ACTOR": "${{ github.triggering_actor }}",
-            },
-        )
+        self.assertEqual(self.guard["env"], {"GH_TOKEN": "${{ github.token }}"})
         for job_name, job in self.workflow["jobs"].items():
             with self.subTest(job=job_name):
                 self.assertEqual(job["steps"][0], self.guard)
@@ -186,6 +166,7 @@ class ManualBenchmarkAuthorizationTests(unittest.TestCase):
         cases = (
             {"event": "pull_request"},
             {"event": "pull_request_target"},
+            {"event": "issue_comment"},
             {"event": "push"},
             {"event": "schedule"},
             {"actor": ""},
@@ -198,19 +179,6 @@ class ManualBenchmarkAuthorizationTests(unittest.TestCase):
                 )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(lookups, [])
-
-    def test_reusable_workflow_accepts_only_created_pr_comment_callers(self) -> None:
-        result, _ = self.run_guard(
-            {"original": "maintain", "rerunner": "admin"},
-            event="issue_comment",
-            pr_comment="true",
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        result, lookups = self.run_guard(
-            {"original": "maintain", "rerunner": "admin"}, event="issue_comment"
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(lookups, [])
 
     def test_permission_api_failure_denies_execution(self) -> None:
         for actor in ("original", "rerunner"):

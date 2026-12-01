@@ -21,6 +21,7 @@ use crate::{
     write_message,
 };
 
+mod deepseek;
 mod upgrade;
 pub use upgrade::{
     IntegrationLaunch, IntegrationUpgradeEntry, IntegrationUpgradeEntryKind,
@@ -109,10 +110,11 @@ enum Agent {
     VsCode,
     Grok,
     Pi,
+    DeepSeek,
 }
 
 impl Agent {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Claude,
         Self::Codex,
         Self::OpenCode,
@@ -123,6 +125,7 @@ impl Agent {
         Self::VsCode,
         Self::Grok,
         Self::Pi,
+        Self::DeepSeek,
     ];
 
     const fn label(self) -> &'static str {
@@ -137,6 +140,7 @@ impl Agent {
             Self::VsCode => "VS Code",
             Self::Grok => "Grok Build",
             Self::Pi => "Pi",
+            Self::DeepSeek => "DeepSeek Harness",
         }
     }
 
@@ -152,6 +156,7 @@ impl Agent {
             Self::VsCode => "vscode",
             Self::Grok => "grok",
             Self::Pi => "pi",
+            Self::DeepSeek => "deepseek",
         }
     }
 }
@@ -609,6 +614,9 @@ fn agents_from_tokens(
             "10" | "pi" => {
                 selected.insert(Agent::Pi);
             }
+            "11" | "deepseek" | "deepseek-harness" | "dsh" => {
+                selected.insert(Agent::DeepSeek);
+            }
             _ => {
                 return Err(InstallError::Message(format!(
                     "Unknown install target: {token}"
@@ -644,6 +652,7 @@ fn detect_agents() -> BTreeSet<Agent> {
                     || vscode_user_directories().iter().any(|path| path.exists())
             }
             Agent::Grok => executable_available("grok") || grok_home().exists(),
+            Agent::DeepSeek => executable_available("dsh") || deepseek::home().is_dir(),
             Agent::Pi => {
                 executable_available("pi") || resolve_pi_home().is_ok_and(|home| home.is_dir())
             }
@@ -770,6 +779,7 @@ fn install_agent(agent: Agent, options: &AgentOptions) -> Result<AgentInstallRes
         Agent::VsCode => return install_vscode(options),
         Agent::Grok => return install_grok(options),
         Agent::Pi => return install_pi(options),
+        Agent::DeepSeek => return deepseek::install(options),
     }?;
     Ok(AgentInstallResult::default())
 }
@@ -786,6 +796,7 @@ fn uninstall_agent(agent: Agent) -> Result<(), InstallError> {
         Agent::VsCode => uninstall_vscode(),
         Agent::Grok => uninstall_grok(),
         Agent::Pi => uninstall_pi(),
+        Agent::DeepSeek => deepseek::uninstall(),
     }
 }
 

@@ -30,14 +30,10 @@ def run(model: str, prompt: str, workspace: Path, trace_dir: Path,
         {"id": "llm-pi-ai", "config": {"providers": {"study": route}}},
         {"id": "agent-default-model", "config": {"provider": "study", "model": model}},
     ]
-    if mcp_url is not None:
-        patch.append({"insert": [{"id": "mcp-zg", "name": "@deepseek-ai/dsh-mcp-client",
-                                  "config": {"serverName": "zg", "transport": "streamable-http",
-                                             "url": mcp_url, "failOnStartupError": True}}]})
     with tempfile.TemporaryDirectory(prefix="dsh-study-") as temp:
         overlay = Path(temp) / "study.yml"
         overlay.write_text(json.dumps(patch))
-        env = {**os.environ, "DSH_HOME": str(Path(temp) / "dsh"), "STUDY_DEEPSEEK_KEY": "study-local"}
+        env = {**os.environ, "STUDY_DEEPSEEK_KEY": "study-local"}
         # Only the unprivileged process in the benchmark's isolated container owns
         # these permissions. The Docker filesystem and network boundary stays active.
         args = ["dsh", "headless", "--patch", str(overlay), "--json",

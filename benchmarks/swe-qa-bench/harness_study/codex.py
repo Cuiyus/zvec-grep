@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import tempfile
 
 from .native_bridge import native_endpoint
 
@@ -26,41 +25,19 @@ def run(
     mcp_url: str | None,
 ) -> str:
     trace_dir.mkdir(parents=True, exist_ok=True)
-    with (
-        tempfile.TemporaryDirectory(prefix="codex-trial-") as home,
-        native_endpoint("responses", model, base_url) as endpoint,
-    ):
-        codex_home = Path(home) / ".codex"
-        codex_home.mkdir()
-        config = f"""
-model_provider = "study"
-model = {json.dumps(model)}
-web_search = "disabled"
-[model_providers.study]
-name = "Study"
-base_url = {json.dumps(endpoint + "/v1")}
-wire_api = "responses"
-supports_websockets = false
-env_key = "STUDY_LOCAL_KEY"
-[projects.{json.dumps(str(workspace))}]
-trust_level = "trusted"
-"""
-        if mcp_url is not None:
-            config += f"""
-[mcp_servers.zg]
-url = {json.dumps(mcp_url)}
-startup_timeout_sec = 30
-tool_timeout_sec = 180
-"""
-        (codex_home / "config.toml").write_text(config)
+    with native_endpoint("responses", model, base_url) as endpoint:
+        codex_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+        codex_home.mkdir(parents=True, exist_ok=True)
+        provider = (
+            '{name="Study",wire_api="responses",supports_websockets=false,'
+            'env_key="STUDY_LOCAL_KEY",base_url=' + json.dumps(endpoint + "/v1") + '}'
+        )
         env = {
-            "HOME": home,
+            **os.environ,
             "CODEX_HOME": str(codex_home),
-            "PATH": os.environ["PATH"],
             "STUDY_LOCAL_KEY": "study-local",
-            "LANG": "C.UTF-8",
         }
-        answer = Path(home) / "final.txt"
+        answer = trace_dir / "codex-answer.txt"
         with (
             (trace_dir / "codex.jsonl").open("w") as out,
             (trace_dir / "codex.stderr").open("w") as err,
@@ -68,7 +45,11 @@ tool_timeout_sec = 180
             p = subprocess.run(
                 [
                     "codex",
-                    "exec",
+                    "-c", 'model_provider="study"',
+                    "-c", "model_providers.study=" + provider,
+                    "-c", 'web_search="disabled"',
+                    "-c", f'projects.{json.dumps(str(workspace))}.trust_level="trusted"',
+                    "exec", "--model", model,
                     "--json",
                     "--ephemeral",
                     "--skip-git-repo-check",
