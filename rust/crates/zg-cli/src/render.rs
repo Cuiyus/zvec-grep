@@ -549,7 +549,8 @@ Embedding runtime:
   --api-key <key>                   Embedding provider API key
   --model-cache <path>              Local model cache directory
   --device <device>                 auto, cpu, metal, vulkan, cuda
-  --allow-remote                    Allow Remote Embedding for this command only
+  --allow-remote                    Allow remote embedding and the selected reranker for this query
+  ZVEC_GREP_RERANK_MODEL            rules (default) or qwen3.7-text-rerank
 
 Device and model-cache overrides apply to this query and its refresh only;
 they do not change saved workspace settings.
@@ -745,6 +746,7 @@ Global configuration is stored in ~/.zvec-grep/config.json.";
 
 const AUTH_HELP: &str = r"Usage:
   zg --auth grant [root] --capability embedding --scope workspace [--embedding <model>]
+  zg --auth grant [root] --capability rerank --scope workspace --embedding qwen3.7-text-rerank --endpoint <url>
   zg --auth status [root]
   zg --auth revoke [root]
 

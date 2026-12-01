@@ -9,6 +9,19 @@ the result limit are filled by ranking all recalled, loaded `ContentKind::Code`
 entities, including those below the cutoff and those without symbol metadata.
 The engine skips rule ranking when the visible results contain no code.
 
+Set `ZVEC_GREP_RERANK_MODEL=qwen3.7-text-rerank` to select Qwen in place of these rules.
+For example, with the existing Qwen endpoint and key configured in an indexed workspace:
+
+```sh
+ZVEC_GREP_RERANK_MODEL=qwen3.7-text-rerank zg --fts "connection pool" --allow-remote
+```
+
+The reranker sends the query, workspace-relative paths and code excerpts to the configured
+Qwen service. The local and remote rankers use the same recalled code candidates and visible
+code positions. A failed model call returns an error. To use a workspace grant with MCP,
+run `zg --auth grant . --capability rerank --scope workspace --embedding qwen3.7-text-rerank --endpoint "$ZVEC_GREP_ENDPOINT"`
+and set the model in the server environment before starting it.
+
 The policy normalizes RRF by the maximum possible score for the enabled routes,
 adds bounded symbol/definition bonuses, and applies the minimum applicable path
 factor. Name evidence comes from entity metadata, not arbitrary mentions in
