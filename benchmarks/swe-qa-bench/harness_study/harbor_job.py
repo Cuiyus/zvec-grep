@@ -277,8 +277,16 @@ def validate_report(report, info, calls, rewards, client, task, pilot):
             or not report["usage_complete"]
         ):
             return "pilot failed native repository marker or token accounting"
-        if report["profile"] == "zg" and not report["adopted"]:
-            return "pilot failed to execute zg search"
+        discoverable = any(
+            NAME in name or "toolsearch" in name.lower().replace("_", "")
+            for name in report["tools_advertised"]
+        )
+        if report["profile"] == "zg" and (
+            NAME not in info.get("first_client_catalog", [])
+            or not report["installer_guidance_present"]
+            or not (report["adopted"] or discoverable)
+        ):
+            return "pilot could not verify client discovery of zg search"
         if (
             report["profile"] == "zg"
             and report["harness"] == "qwen"
@@ -374,6 +382,9 @@ async def run_trial(
         endpoint_sha256=hashlib.sha256(
             runtime.configuration.base_url.rstrip("/").encode()
         ).hexdigest(),
+        installer_guidance_present=any(
+            row["installer_guidance_present"] for row in rows
+        ),
         first_request_catalog=rows[0]["catalog"] if rows else [],
         first_tool_catalog=catalogs[0] if catalogs else [],
         score=rewards.get("score"),
@@ -418,13 +429,14 @@ async def run(args):
             for arm in ARMS[:: 1 if offset == 0 else -1]:
                 if pilot:
                     hint = (
-                        "Use the registered zg MCP search tool"
+                        "For this connectivity check, first call the registered "
+                        "zvec_grep_search MCP tool to search for the function. "
                         if arm == "zg"
-                        else "Use the available native tools"
+                        else "Use the available native repository tools. "
                     )
-                    task["question"] = (
-                        hint
-                        + " to find benchmark_index_marker in the repository. Return its exact string."
+                    task["question"] = hint + (
+                        "Find the function that returns this repository's unique verification "
+                        "string. Return the exact string from its implementation."
                     )
                 out = (
                     args.out.resolve()

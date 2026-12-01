@@ -168,6 +168,9 @@ class EvidenceTests(unittest.TestCase):
         self.persist()
 
     def persist(self):
+        self.report["installer_guidance_present"] = any(
+            r["installer_guidance_present"] for r in self.messages
+        )
         self.write("harbor/result.json", self.harbor)
         self.write("client/agent.json", self.info)
         for name, rows in (
@@ -200,6 +203,55 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(self.audit_trial(pilot=True)["status"], "success")
         (self.path / "client/answer.txt").write_text("different marker")
         self.assertEqual(self.audit_trial(pilot=True)["status"], "invalid")
+
+    def test_pilot_finds_zg_without_using_it(self):
+        self.report.update(stage="pilot", score=None, adopted=False, search_calls=[])
+        self.harbor["config"]["verifier"]["kwargs"]["pilot"] = True
+        self.harbor["verifier_result"] = {"rewards": {"marker_found": 1}}
+        self.events = self.events[:1]
+        self.info["mcp_events"] = 1
+        self.messages[0]["calls"] = [{"name": "read", "id": "id"}]
+        self.report["tool_calls"] = self.messages[0]["calls"]
+        for discovery in (
+            SEARCH,
+            "ToolSearch",
+            "tool_search",
+            "functions__tool_search",
+            "read",
+        ):
+            with self.subTest(discovery=discovery):
+                tools = sorted({discovery, "read"})
+                self.messages[0]["catalog"] = tools
+                self.report.update(
+                    first_request_catalog=tools,
+                    tools_advertised=tools,
+                    first_tool_catalog=tools,
+                    error="pilot could not verify client discovery of zg search"
+                    if discovery == "read"
+                    else None,
+                )
+                self.persist()
+                result = self.audit_trial(pilot=True)
+                self.assertEqual(
+                    result["status"], "failed" if discovery == "read" else "success"
+                )
+                self.assertIs(result["adopted"], False)
+
+    def test_pilot_using_zg_still_needs_guidance_and_live_catalog(self):
+        reason = "pilot could not verify client discovery of zg search"
+        self.report.update(stage="pilot", score=None, error=reason)
+        self.harbor["config"]["verifier"]["kwargs"]["pilot"] = True
+        self.harbor["verifier_result"] = {"rewards": {"marker_found": 1}}
+        for present in (False, True):
+            self.messages[0]["installer_guidance_present"] = present
+            self.events[0]["catalog"] = [] if present else [SEARCH]
+            self.info["first_client_catalog"] = self.events[0]["catalog"]
+            self.persist()
+            result = self.audit_trial(pilot=True)
+            self.assertEqual(
+                (result["status"], result["reason"], result["adopted"]),
+                ("failed", reason, True),
+            )
 
     def test_reject_forged_judge_guidance_usage_and_prompt(self):
         for name, value in [

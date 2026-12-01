@@ -71,6 +71,9 @@ def audit_gateway(rows, report):
             {i for r in rows for i in r["observed_results"] if isinstance(i, str)}
         ),
         "errors": [r["error"] for r in rows if r["error"]],
+        "installer_guidance_present": any(
+            r["installer_guidance_present"] for r in rows
+        ),
         "first_request_catalog": ordered[0]["catalog"] if rows else [],
         "first_tool_catalog": next((r["catalog"] for r in ordered if r["catalog"]), []),
     }
@@ -91,10 +94,9 @@ def audit_gateway(rows, report):
     return bill
 
 
-def audit_client(client, report, info, interrupted):
+def audit_client(client, report, info, interrupted, events):
     arm, harness = report["profile"], report["harness"]
     path = client.joinpath("mcp.jsonl")
-    events = records(path) if path.is_file() else []
     for event in events:
         require(event["method"] in ("tools/call", "tools/list"), "unknown MCP event")
         if event["method"] == "tools/call":
@@ -267,10 +269,13 @@ def audit_trial(path, report, manifest, *, pilot):
             if client.joinpath("agent.json").is_file()
             else {}
         )
-        adopted = audit_client(client, report, info, bool(error))
+        mcp_path = client.joinpath("mcp.jsonl")
+        mcp_events = records(mcp_path) if mcp_path.is_file() else []
+        adopted = audit_client(client, report, info, bool(error), mcp_events)
         gateway_path = path.joinpath("gateway.jsonl")
+        gateway_rows = records(gateway_path) if gateway_path.is_file() else []
         if gateway_path.is_file():
-            tokens = audit_gateway(records(gateway_path), report)
+            tokens = audit_gateway(gateway_rows, report)
         else:
             require(
                 error
@@ -314,8 +319,24 @@ def audit_trial(path, report, manifest, *, pilot):
                     failure
                     or "pilot failed native repository marker or token accounting"
                 )
-            elif arm == "zg" and not adopted:
-                failure = failure or "pilot failed to execute zg search"
+            elif arm == "zg" and not (
+                SEARCH
+                in next(
+                    (e["catalog"] for e in mcp_events if e["method"] == "tools/list"),
+                    [],
+                )
+                and report["installer_guidance_present"]
+                and (
+                    adopted
+                    or any(
+                        SEARCH in name or "toolsearch" in name.replace("_", "").lower()
+                        for name in report["tools_advertised"]
+                    )
+                )
+            ):
+                failure = (
+                    failure or "pilot could not verify client discovery of zg search"
+                )
             elif (
                 arm == "zg"
                 and harness == "qwen"
