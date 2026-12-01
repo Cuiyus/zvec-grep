@@ -40,6 +40,7 @@ class TaskReportAttemptTests(unittest.TestCase):
             "BENCH_PROTOCOL_HASH": "c" * 64,
             "BENCH_SCOPE": "all-full",
             "SWE_QA_MODEL": "glm-5.2",
+            "SWE_QA_MODEL_BASE_URL": "https://model.example.invalid/v1",
             "BENCH_EMBEDDING_RUNTIME": "local",
             "BENCH_EMBEDDING_MODEL": "local/potion-code-16m-v2",
         }
