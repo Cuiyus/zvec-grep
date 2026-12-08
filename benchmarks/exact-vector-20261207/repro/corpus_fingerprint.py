@@ -82,7 +82,7 @@ def fingerprint(args):
                 selected = selected_content(content, fragment["range"])
                 # The function vector_content_for_fragment(content, metadata, max_chars)
                 # receives the exact selected Content, owner metadata, and file-wide
-                # budget derived solely from the decoded source and fixed 1024 target.
+                # budget derived from the decoded source and the model input limit.
                 parts = digest(file_info["source_sha256"], owner, fragment["range"],
                                body["kind"], sha(selected), meta)
                 if fragment["id"] in expected:
@@ -115,17 +115,19 @@ def fingerprint(args):
                               fragment_sha256=folded(row["fragments"]))
     catalogs = dict(files=folded(file_keys), entities=folded(entity_keys), fragments=folded(fragments))
     info = manifest["index"]["descriptor"]["defaultEmbeddingModel"]
+    limit = info["maxInputTokens"]
     data = dict(schema=1, algorithm="sha256 sorted multiset of canonical JSON row hashes",
                 model=info["model"]["provider"]+"/"+info["model"]["name"],
                 storage_generation=manifest["storageGeneration"], index_version=manifest["indexVersion"],
-                paired_input_sha256=digest(1, "chunk_target_tokens=1024", catalogs),
+                chunk_policy="model_default", max_input_tokens=limit,
+                model_default_input_sha256=digest(1, "chunk_policy=model_default", limit, catalogs),
                 fingerprints=catalogs, stored_files=len(file_keys), file_states=dict(states),
                 entities=len(entity_keys), canonical_fragments=len(expected), live_fragments=len(fragments),
                 unprojected_canonical=len(expected.keys()-projected),
                 verified_lexical_rows=len(projected), files=per_file)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":"))+"\n")
-    print(args.output.name, len(fragments), data["paired_input_sha256"], flush=True)
+    print(args.output.name, len(fragments), data["model_default_input_sha256"], flush=True)
 
 
 if __name__ == "__main__":

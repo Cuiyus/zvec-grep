@@ -1,4 +1,4 @@
-name: Exact Qwen vector ranks
+name: Qwen default chunks · BF, HNSW and FTS
 on:
   workflow_dispatch:
 
@@ -45,12 +45,12 @@ jobs:
         id: cache
         with:
           path: ${{ runner.temp }}/native/zg.tgz
-          key: exact-qwen-cpu-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.SOURCE_SHA }}-${{ hashFiles('harness/benchmarks/exact-vector-20261207/repro/native.patch') }}
+          key: default-qwen-cpu-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.SOURCE_SHA }}-${{ hashFiles('harness/benchmarks/exact-vector-20261207/repro/native.patch') }}
       - uses: actions/setup-node@v6
         if: steps.cache.outputs.cache-hit != 'true'
         with:
           node-version: 24
-      - name: Build the trace-enabled CPU package with a fixed fragment budget
+      - name: Build the trace-enabled CPU package with native model limits
         if: steps.cache.outputs.cache-hit != 'true'
         working-directory: core/rust
         run: |
@@ -61,6 +61,9 @@ jobs:
           rustup show active-toolchain
           git -C .. apply --check "$KIT/native.patch"
           git -C .. apply "$KIT/native.patch"
+          test "$(git -C .. diff --name-only)" = rust/crates/zg-engine/src/storage/fragments/mod.rs
+          grep -Fxq '    let options = index_chunk_options(model.info().max_input_tokens(), Some(source.text()));' \
+            crates/zg-engine/src/pipelines/indexing/pipeline.rs
           npm ci
           npm run pack:local -- --cpu-only
           packages=(dist/npm/*.tgz)
@@ -80,7 +83,7 @@ jobs:
           python3 -c 'import ctypes; api=ctypes.CDLL("libzvec_c_api.so"); assert api.zvec_query_params_hnsw_get_is_linear'
       - uses: actions/upload-artifact@v7
         with:
-          name: exact-native
+          name: default-native
           path: ${{ runner.temp }}/native/zg.tgz
           if-no-files-found: error
           retention-days: 2
@@ -130,7 +133,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@v7
         with:
-          name: exact-inputs
+          name: default-inputs
           path: ${{ runner.temp }}/tasks.json
           if-no-files-found: error
           retention-days: 14
@@ -159,11 +162,11 @@ jobs:
           node-version: 24
       - uses: actions/download-artifact@v8
         with:
-          name: exact-native
+          name: default-native
           path: ${{ runner.temp }}/native
       - uses: actions/download-artifact@v8
         with:
-          name: exact-inputs
+          name: default-inputs
           path: ${{ runner.temp }}/inputs
       - name: Prepare the locked repository snapshot
         run: |
@@ -172,7 +175,7 @@ jobs:
           python3 "$KIT/fetch-public.py" --checkout core --root "$RUNNER_TEMP/corpora" \
             --tasks "$RUNNER_TEMP/inputs/tasks.json" --suite "$SUITE" --group "$GROUP" \
             --output "$RUNNER_TEMP/inputs/group.json"
-      - name: Build the Qwen index and score all live FP16 fragments
+      - name: Build a fresh Qwen index and score exact and HNSW vector ranks
         env:
           ZVEC_GREP_API_KEY: ${{ secrets.EXACT_QWEN_KEY }}
           ZVEC_GREP_ENDPOINT: ${{ secrets.EXACT_QWEN_ENDPOINT }}
@@ -183,33 +186,77 @@ jobs:
           echo "::add-mask::$ZVEC_GREP_ENDPOINT"
           package="$RUNNER_TEMP/native/package"
           export LD_LIBRARY_PATH="$package/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          test ! -e "$RUNNER_TEMP/indexes"
+          test ! -e "$RUNNER_TEMP/ranks"
           python3 "$KIT/remote-check.py" rank "$KIT/run.py" --model qwen/qwen3.7-text-embedding --jobs 1 \
             --tasks "$RUNNER_TEMP/inputs/group.json" --checkout "$GITHUB_WORKSPACE/core" \
             --zg "$package/bin/zg" --library "$package/lib/libzvec_c_api.so" \
             --linear "$KIT/linear_scan.py" --score "$KIT/score.mjs" \
             --work "$RUNNER_TEMP/indexes" --out "$RUNNER_TEMP/ranks" --model-cache "$RUNNER_TEMP/models"
-      - name: Verify identical Potion and Qwen candidates and check the ranks
+      - name: Run native full-text search against the same fragment collection
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/native/package"
+          export LD_LIBRARY_PATH="$package/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          python3 "$KIT/default_fts.py" --tasks "$RUNNER_TEMP/inputs/group.json" \
+            --index "$RUNNER_TEMP/indexes/$GROUP/src/.zvec-grep/index" \
+            --library "$package/lib/libzvec_c_api.so" --ranks "$RUNNER_TEMP/ranks" --out "$RUNNER_TEMP/ranks/fts"
+      - name: Verify source files, the native chunk budget and all three retrieval paths
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, subprocess, sys
+          import gzip, json, os, shutil, subprocess, sys
           from pathlib import Path
           root = Path(os.environ["RUNNER_TEMP"])
           kit = Path(os.environ["KIT"])
+          sys.path.insert(0, str(kit))
+          from corpus_fingerprint import digest
           tasks = json.loads((root / "inputs/group.json").read_text())["tasks"]
-          groups = sorted({t["group"] for t in tasks})
+          task0 = tasks[0]
+          group = os.environ["GROUP"]
+          assert all(t["group"] == group and t["revision"] == task0["revision"] and
+                     t["index_args"] == task0["index_args"] for t in tasks)
+          run = root / "indexes" / group
+          src = run / "src"
+          index = src / ".zvec-grep/index"
+          package = root / "native/package"
+          env = dict(os.environ, LD_LIBRARY_PATH=str(package / "lib"),
+                     ZVEC_GREP_HOME=str(run / "runtime"), ZVEC_GREP_MODE="direct")
+          assert (run / "index.ok").is_file()
+          revision = subprocess.check_output(["git", "-C", src, "rev-parse", "HEAD"], text=True).strip()
+          assert revision == task0["revision"]
+          manifest = json.loads((index.parent / "manifest.json").read_text())
+          info = manifest["index"]["descriptor"]["defaultEmbeddingModel"]
+          assert info["maxInputTokens"] == 128000
+          status = subprocess.run([package / "bin/zg", "--status", str(src), "--mode", "direct", "--debug"],
+                                  cwd=src, env=env, capture_output=True, text=True, check=True)
+          line, = [line for line in status.stderr.splitlines() if line.startswith("Status diagnostics: ")]
+          diag = json.loads(line.removeprefix("Status diagnostics: "))["info"]
+          budget = diag["workspace_index"]["embedding"]["input_budget"]
+          assert Path(diag["index_path"]).resolve() == index.resolve() and diag["indexed"]
+          assert budget["max_input_tokens"] == info["maxInputTokens"]
+          assert (budget["normal"]["max_length"], budget["dense"]["max_length"]) == (236800, 128000)
           dest = root / "ranks" / "fingerprints"
           dest.mkdir()
-          for group in groups:
-              expected = json.loads((kit / "potion-fingerprints" / (group + ".json")).read_text())
-              output = dest / (group + ".json")
-              subprocess.run([sys.executable, kit / "corpus_fingerprint.py",
-                              "--library", root / "native/package/lib/libzvec_c_api.so",
-                              "--index", root / "indexes" / group / "src/.zvec-grep/index",
-                              "--output", output], check=True,
-                             env=dict(os.environ, LD_LIBRARY_PATH=str(root / "native/package/lib")))
-              actual = json.loads(output.read_text())
-              assert actual["paired_input_sha256"] == expected["paired_input_sha256"], (group, "candidate mismatch")
+          expected = json.loads((kit / "default-source-fingerprints.json").read_text())[group]
+          output = dest / (group + ".json")
+          subprocess.run([sys.executable, kit / "corpus_fingerprint.py", "--library", package / "lib/libzvec_c_api.so",
+                          "--index", index, "--output", output], env=env, check=True, stdout=subprocess.DEVNULL)
+          actual = json.loads(output.read_text())
+          assert actual["fingerprints"]["files"] == expected["files_sha256"], (group, "indexed source mismatch")
+          assert actual["stored_files"] == expected["stored_files"] and actual["file_states"] == expected["file_states"]
+          assert actual["chunk_policy"] == "model_default" and actual["max_input_tokens"] == budget["max_input_tokens"]
+          assert actual["model_default_input_sha256"] == digest(1, "chunk_policy=model_default", info["maxInputTokens"],
+                                                                actual["fingerprints"])
+          actual.update(input_budget=budget,
+                        source_sha=os.environ["SOURCE_SHA"], repository=task0["repository"], revision=revision,
+                        group=group, index_args=task0["index_args"], index_built_in_run=os.environ["GITHUB_RUN_ID"],
+                        run_attempt=os.environ["GITHUB_RUN_ATTEMPT"])
+          output.write_text(json.dumps(actual, ensure_ascii=False, separators=(",", ":")) + "\n")
+          fts_dir = root / "ranks/fts"
+          fts = json.loads((fts_dir / "audits" / (group + ".json")).read_text())
+          assert fts["index_generation"] == manifest["storageGeneration"] == actual["storage_generation"]
+          assert fts["live_fragments"] == actual["live_fragments"]
           for task in tasks:
               out = root / "ranks" / task["key"]
               audit = json.loads((out / "audit.json").read_text())
@@ -220,6 +267,11 @@ jobs:
               assert exact["key"] == hnsw["key"] == task["key"]
               assert audit["fragments"] == exact["fragment_count"] > 0
               assert not audit["incomplete_files"], (task["key"], "incomplete index")
+              assert audit["index_generation"] == fts["index_generation"]
+              assert audit["live_ids_sha256"] == fts["live_ids_sha256"] and audit["fragments"] == fts["live_fragments"]
+              assert (fts_dir / task["key"] / "raw.json").is_file()
+              with (out / "trace.jsonl").open("rb") as source, gzip.open(out / "trace.jsonl.gz", "wb") as dest:
+                  shutil.copyfileobj(source, dest)
               if task["key"] in {"sweqa-requests-16", "quarry-01"}:
                   check = out / "numerical-check.json"
                   subprocess.run([sys.executable, kit / "validate_scores.py",
@@ -235,7 +287,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@v7
         with:
-          name: exact-qwen-${{ env.SUITE }}-${{ env.GROUP }}
+          name: default-qwen-${{ env.SUITE }}-${{ env.GROUP }}
           path: |
             ${{ runner.temp }}/ranks/*/audit.json
             ${{ runner.temp }}/ranks/*/exact.json
@@ -243,7 +295,10 @@ jobs:
             ${{ runner.temp }}/ranks/*/numerical-check.json
             ${{ runner.temp }}/ranks/*/linear.jsonl.gz
             ${{ runner.temp }}/ranks/*/hnsw-*.jsonl.gz
+            ${{ runner.temp }}/ranks/*/trace.jsonl.gz
             ${{ runner.temp }}/ranks/fingerprints/*.json
+            ${{ runner.temp }}/ranks/fts/*/raw.json
+            ${{ runner.temp }}/ranks/fts/audits/*.json
           if-no-files-found: error
           retention-days: 14
 
@@ -270,27 +325,38 @@ jobs:
         with:
           path: harness
           persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: zvec-ai/zvec-grep
+          ref: ${{ env.SOURCE_SHA }}
+          path: core
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: exact-inputs
+          name: default-inputs
           path: ${{ runner.temp }}/inputs
       - uses: actions/download-artifact@v8
         with:
-          pattern: exact-qwen-*
+          pattern: default-qwen-*
           path: ${{ runner.temp }}/ranks
           merge-multiple: true
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - name: Combine the 40 questions and both retrieval methods
+      - name: Combine all 40 questions across the three retrieval methods
         run: |
           set -euo pipefail
           test "$(find "$RUNNER_TEMP/ranks" -name exact.json | wc -l)" -eq 40
           test "$(find "$RUNNER_TEMP/ranks" -name hnsw.json | wc -l)" -eq 40
+          test "$(find "$RUNNER_TEMP/ranks/fts" -name raw.json | wc -l)" -eq 40
+          test "$(find "$RUNNER_TEMP/ranks/fts/audits" -name '*.json' | wc -l)" -eq 31
+          test "$(find "$RUNNER_TEMP/ranks/fingerprints" -name '*.json' | wc -l)" -eq 31
           node "$KIT/combine.mjs" "$RUNNER_TEMP/inputs/tasks.json" "$RUNNER_TEMP/ranks" "$RUNNER_TEMP/summary"
+          node "$KIT/fts-score.mjs" "$RUNNER_TEMP/inputs/tasks.json" "$GITHUB_WORKSPACE/core" \
+            "$RUNNER_TEMP/ranks/fts" "$RUNNER_TEMP/summary"
       - uses: actions/upload-artifact@v7
         with:
-          name: qwen-summary
+          name: qwen-default-summary
           path: ${{ runner.temp }}/summary/
           if-no-files-found: error
           retention-days: 14
