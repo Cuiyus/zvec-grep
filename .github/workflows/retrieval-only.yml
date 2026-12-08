@@ -12,6 +12,7 @@ env:
 jobs:
   provider:
     if: github.event.repository.fork
+    environment: zg-qwen-exact-20261208
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -21,8 +22,8 @@ jobs:
           persist-credentials: false
       - name: Check provider access with one short embedding
         env:
-          ZVEC_GREP_API_KEY: ${{ secrets.QWEN_EMBEDDING_API_KEY }}
-          ZVEC_GREP_ENDPOINT: ${{ vars.QWEN_EMBEDDING_ENDPOINT }}
+          ZVEC_GREP_API_KEY: ${{ secrets.EXACT_QWEN_KEY }}
+          ZVEC_GREP_ENDPOINT: ${{ secrets.EXACT_QWEN_ENDPOINT }}
         run: python3 "$KIT/remote-check.py" probe
 
   package:
@@ -88,6 +89,8 @@ jobs:
     needs: provider
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      matrix: ${{ steps.groups.outputs.matrix }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -108,6 +111,23 @@ jobs:
           python3 "$KIT/fetch-public.py" --checkout core --root "$RUNNER_TEMP/corpora"
           node "$KIT/prepare.mjs" core "$RUNNER_TEMP/corpora/sweqa" \
             "$RUNNER_TEMP/corpora/quarry" "$RUNNER_TEMP/tasks.json"
+      - name: Assign each remaining snapshot to one job
+        id: groups
+        run: |
+          python3 - "$RUNNER_TEMP/tasks.json" <<'PY' >> "$GITHUB_OUTPUT"
+          import json, sys
+          from pathlib import Path
+          tasks = json.loads(Path(sys.argv[1]).read_text())["tasks"]
+          assert len(tasks) == len({t["key"] for t in tasks}) == 40
+          by_snapshot = {}
+          for task in tasks:
+              by_snapshot.setdefault((task["suite"], task["group"]), []).append(task["key"])
+          assert by_snapshot.pop(("sweqa", "psf__requests")) == ["sweqa-requests-16"]
+          assert len(by_snapshot) == 30
+          assert sum(map(len, by_snapshot.values())) == 39
+          matrix = {"include": [dict(suite=s, group=g) for s, g in by_snapshot]}
+          print("matrix=" + json.dumps(matrix, separators=(",", ":")))
+          PY
       - uses: actions/upload-artifact@v7
         with:
           name: exact-inputs
@@ -117,12 +137,12 @@ jobs:
 
   pilot:
     needs: [package, protocol]
+    environment: zg-qwen-exact-20261208
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       SUITE: sweqa
-      SHARD: "2"
-      PHASE: pilot
+      GROUP: psf__requests
     steps: &rank_steps
       - uses: actions/checkout@v6
         with:
@@ -145,17 +165,17 @@ jobs:
         with:
           name: exact-inputs
           path: ${{ runner.temp }}/inputs
-      - name: Prepare the locked repositories assigned to this shard
+      - name: Prepare the locked repository snapshot
         run: |
           set -euo pipefail
           tar xzf "$RUNNER_TEMP/native/zg.tgz" -C "$RUNNER_TEMP/native"
           python3 "$KIT/fetch-public.py" --checkout core --root "$RUNNER_TEMP/corpora" \
-            --tasks "$RUNNER_TEMP/inputs/tasks.json" --suite "$SUITE" --shard "$SHARD" \
-            --phase "$PHASE" --output "$RUNNER_TEMP/inputs/shard.json"
-      - name: Build Qwen indexes and score all live FP16 fragments
+            --tasks "$RUNNER_TEMP/inputs/tasks.json" --suite "$SUITE" --group "$GROUP" \
+            --output "$RUNNER_TEMP/inputs/group.json"
+      - name: Build the Qwen index and score all live FP16 fragments
         env:
-          ZVEC_GREP_API_KEY: ${{ secrets.QWEN_EMBEDDING_API_KEY }}
-          ZVEC_GREP_ENDPOINT: ${{ vars.QWEN_EMBEDDING_ENDPOINT }}
+          ZVEC_GREP_API_KEY: ${{ secrets.EXACT_QWEN_KEY }}
+          ZVEC_GREP_ENDPOINT: ${{ secrets.EXACT_QWEN_ENDPOINT }}
         run: |
           set -euo pipefail
           test -n "$ZVEC_GREP_API_KEY"
@@ -164,7 +184,7 @@ jobs:
           package="$RUNNER_TEMP/native/package"
           export LD_LIBRARY_PATH="$package/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           python3 "$KIT/remote-check.py" rank "$KIT/run.py" --model qwen/qwen3.7-text-embedding --jobs 1 \
-            --tasks "$RUNNER_TEMP/inputs/shard.json" --checkout "$GITHUB_WORKSPACE/core" \
+            --tasks "$RUNNER_TEMP/inputs/group.json" --checkout "$GITHUB_WORKSPACE/core" \
             --zg "$package/bin/zg" --library "$package/lib/libzvec_c_api.so" \
             --linear "$KIT/linear_scan.py" --score "$KIT/score.mjs" \
             --work "$RUNNER_TEMP/indexes" --out "$RUNNER_TEMP/ranks" --model-cache "$RUNNER_TEMP/models"
@@ -176,7 +196,7 @@ jobs:
           from pathlib import Path
           root = Path(os.environ["RUNNER_TEMP"])
           kit = Path(os.environ["KIT"])
-          tasks = json.loads((root / "inputs/shard.json").read_text())["tasks"]
+          tasks = json.loads((root / "inputs/group.json").read_text())["tasks"]
           groups = sorted({t["group"] for t in tasks})
           dest = root / "ranks" / "fingerprints"
           dest.mkdir()
@@ -215,7 +235,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@v7
         with:
-          name: exact-qwen-${{ env.PHASE }}-${{ env.SUITE }}-${{ env.SHARD }}
+          name: exact-qwen-${{ env.SUITE }}-${{ env.GROUP }}
           path: |
             ${{ runner.temp }}/ranks/*/audit.json
             ${{ runner.temp }}/ranks/*/exact.json
@@ -228,19 +248,17 @@ jobs:
           retention-days: 14
 
   rank:
-    needs: pilot
+    needs: [pilot, protocol]
+    environment: zg-qwen-exact-20261208
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
       SUITE: ${{ matrix.suite }}
-      SHARD: ${{ matrix.shard }}
-      PHASE: remaining
+      GROUP: ${{ matrix.group }}
     strategy:
-      fail-fast: true
+      fail-fast: false
       max-parallel: 2
-      matrix:
-        suite: [sweqa, quarry]
-        shard: [0, 1, 2, 3]
+      matrix: ${{ fromJSON(needs.protocol.outputs.matrix) }}
     steps: *rank_steps
 
   aggregate:

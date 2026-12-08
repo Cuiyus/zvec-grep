@@ -72,19 +72,17 @@ def main():
     parser.add_argument("--tasks", type=Path, help="validated 40-query manifest from prepare.mjs")
     parser.add_argument("--output", type=Path, help="write a relocated manifest for one job")
     parser.add_argument("--suite", choices=("sweqa", "quarry"))
-    parser.add_argument("--shard", type=int, choices=range(4))
-    parser.add_argument("--phase", choices=("pilot", "remaining"))
+    parser.add_argument("--group", help="one snapshot group from the task manifest")
     args = parser.parse_args()
-    partial = [args.tasks, args.output, args.suite, args.shard]
+    partial = [args.tasks, args.output, args.suite, args.group]
     if any(v is not None for v in partial) and any(v is None for v in partial):
-        parser.error("use --tasks, --output, --suite and --shard together")
+        parser.error("use --tasks, --output, --suite and --group together")
     selected = snapshots(args.checkout)
     if args.suite:
-        selected = dict([item for item in selected.items() if item[0][0] == args.suite][args.shard::4])
-    if args.phase:
-        selected = {k:v for k,v in selected.items() if (k == ("sweqa", "psf__requests")) == (args.phase == "pilot")}
-        if not selected:
-            raise ValueError("empty pilot or remaining group")
+        key = args.suite, args.group
+        if key not in selected:
+            parser.error(f"unknown pinned snapshot: {key}")
+        selected = {key: selected[key]}
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         futures = {k: pool.submit(materialize, args.root.resolve(), k, r) for k, r in selected.items()}
         paths = {k: future.result() for k, future in futures.items()}
@@ -99,8 +97,8 @@ def main():
             if (repo, revision) != (t["repository"], t["revision"]):
                 raise ValueError(f"task does not match the locked input: {t['key']}")
             tasks.append(dict(t, corpus_root=str(paths[key])))
-        if {t["group"] for t in tasks} != {k[1] for k in selected}:
-            raise ValueError("incomplete shard")
+        if not tasks:
+            raise ValueError(f"no tasks for {args.suite}/{args.group}")
         args.output.write_text(json.dumps(dict(manifest, tasks=tasks)) + "\n")
     print(f"Checked {len(paths)} pinned public source trees.")
 
