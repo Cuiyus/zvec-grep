@@ -1,602 +1,278 @@
-name: Retrieval-only
-
-run-name: Retrieval-only · ${{ inputs.embedding }} embedding · harness ${{ github.ref_name }} · candidate ${{ inputs.candidate_ref }}
-
+name: Exact Qwen vector ranks
 on:
-  workflow_call:
-    inputs:
-      candidate_ref:
-        required: true
-        type: string
-      candidate_repository:
-        required: true
-        type: string
-      embedding:
-        default: local
-        type: string
-      artifact_prefix:
-        default: retrieval
-        type: string
-      gold_stages:
-        default: false
-        type: boolean
-    secrets:
-      QWEN_EMBEDDING_API_KEY:
-        required: false
   workflow_dispatch:
-    inputs:
-      candidate_ref:
-        description: Candidate ref (main resolves from zvec-ai/zvec-grep; other refs resolve from this fork)
-        required: true
-        default: main
-        type: string
-      embedding:
-        description: Embedding runtime (local uses each suite's configured model; remote uses Qwen3.7 Text Embedding)
-        required: true
-        default: local
-        type: choice
-        options:
-          - local
-          - remote
-      gold_stages:
-        description: Capture Gold coverage at search stages in all five suites
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 env:
-  RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
-
-concurrency:
-  group: retrieval-only-${{ github.ref }}-${{ inputs.candidate_ref }}-${{ inputs.embedding }}-${{ inputs.artifact_prefix || 'retrieval' }}
-  cancel-in-progress: true
+  SOURCE_SHA: 7396e17a1252664e1a0b76bc137aea81266215f8
+  KIT: ${{ github.workspace }}/harness/benchmarks/exact-vector-20261207/repro
 
 jobs:
-  authorize:
-    name: Check benchmark access
+  provider:
+    if: github.event.repository.fork
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    outputs:
-      harness-commit: ${{ steps.harness.outputs.commit }}
     steps:
       - uses: actions/checkout@v6
         with:
+          path: harness
           persist-credentials: false
-      - uses: ./.github/actions/retrieval-authorize
-        id: access
-      - name: Check remote embedding configuration
-        if: inputs.embedding == 'remote'
+      - name: Check provider access with one short embedding
         env:
           ZVEC_GREP_API_KEY: ${{ secrets.QWEN_EMBEDDING_API_KEY }}
           ZVEC_GREP_ENDPOINT: ${{ vars.QWEN_EMBEDDING_ENDPOINT }}
-        run: |
-          test -n "$ZVEC_GREP_API_KEY" || { echo 'QWEN_EMBEDDING_API_KEY secret is missing'; exit 1; }
-          test -n "$ZVEC_GREP_ENDPOINT" || { echo 'QWEN_EMBEDDING_ENDPOINT variable is missing'; exit 1; }
-      - name: Freeze the selected benchmark harness
-        id: harness
-        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: python3 "$KIT/remote-check.py" probe
 
-  quality-contract:
-    name: Validate retrieval contracts
-    needs: authorize
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.authorize.outputs.harness-commit }}
-          persist-credentials: false
-      - uses: ./.github/actions/retrieval-authorize
-        id: access
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - name: Test the five metrics, replay protocol and upstream nDCG oracle
-        run: node --test benchmarks/zg-retrieval/test/*.test.mjs
-
-  package-candidate:
-    name: build Rust retrieval candidate
-    needs: [authorize, quality-contract]
+  package:
+    needs: provider
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    outputs:
-      candidate-commit: ${{ steps.rust-candidate.outputs.commit }}
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.authorize.outputs.harness-commit }}
+          path: harness
           persist-credentials: false
-      - uses: ./.github/actions/retrieval-authorize
-        id: access
-      - name: Build and verify the selected Rust package
-        id: rust-candidate
-        uses: ./.github/actions/rust-candidate-package
+      - uses: actions/checkout@v6
         with:
-          candidate_repository: ${{ inputs.candidate_repository || (inputs.candidate_ref == 'main' && 'zvec-ai/zvec-grep' || github.repository) }}
-          candidate_ref: ${{ inputs.candidate_ref }}
-          cache_namespace: retrieval-rust
+          repository: zvec-ai/zvec-grep
+          ref: ${{ env.SOURCE_SHA }}
+          path: core
+          persist-credentials: false
+      - uses: actions/cache@v5
+        id: cache
+        with:
+          path: ${{ runner.temp }}/native/zg.tgz
+          key: exact-qwen-cpu-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.SOURCE_SHA }}-${{ hashFiles('harness/benchmarks/exact-vector-20261207/repro/native.patch') }}
+      - uses: actions/setup-node@v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          node-version: 24
+      - name: Build the trace-enabled CPU package with a fixed fragment budget
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: core/rust
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          for tool in c++ make git python3 curl rustup; do command -v "$tool" >/dev/null; done
+          test -s /etc/ssl/certs/ca-certificates.crt
+          rustup show active-toolchain
+          git -C .. apply --check "$KIT/native.patch"
+          git -C .. apply "$KIT/native.patch"
+          npm ci
+          npm run pack:local -- --cpu-only
+          packages=(dist/npm/*.tgz)
+          test "${#packages[@]}" -eq 1
+          mkdir -p "$RUNNER_TEMP/native"
+          cp "${packages[0]}" "$RUNNER_TEMP/native/zg.tgz"
+      - name: Verify the selected package and Linux runtime ABI
+        run: |
+          set -euo pipefail
+          check="$RUNNER_TEMP/native-check"
+          mkdir -p "$check"
+          tar xzf "$RUNNER_TEMP/native/zg.tgz" -C "$check"
+          test -x "$check/package/bin/zg"
+          test -f "$check/package/lib/libzvec_c_api.so"
+          export LD_LIBRARY_PATH="$check/package/lib"
+          "$check/package/bin/zg" --version
+          python3 -c 'import ctypes; api=ctypes.CDLL("libzvec_c_api.so"); assert api.zvec_query_params_hnsw_get_is_linear'
       - uses: actions/upload-artifact@v7
         with:
-          name: package-${{ inputs.artifact_prefix || 'retrieval' }}-candidate
-          path: ${{ runner.temp }}/rust-package-cache/
+          name: exact-native
+          path: ${{ runner.temp }}/native/zg.tgz
           if-no-files-found: error
-          overwrite: true
-          retention-days: 7
+          retention-days: 2
 
-  sweqa:
-    name: SWE-QA20 (20 questions)
-    env:
-      RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
-    needs: [authorize, package-candidate]
+  protocol:
+    needs: provider
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.authorize.outputs.harness-commit }}
+          path: harness
           persist-credentials: false
-      - uses: ./.github/actions/retrieval-authorize
-        id: access
-      - uses: actions/download-artifact@v8
-        with:
-          name: package-${{ inputs.artifact_prefix || 'retrieval' }}-candidate
-          path: ${{ runner.temp }}/package
-      - name: Verify the candidate package identity
-        run: |
-          node benchmarks/shared/rust-package-cache.mjs verify \
-            --directory "$RUNNER_TEMP/package" \
-            --commit "${{ needs.package-candidate.outputs.candidate-commit }}"
-      - name: Cache the code model
-        if: inputs.embedding == 'local'
-        uses: actions/cache@v5
-        with:
-          path: ${{ runner.temp }}/model-cache
-          key: retrieval-sweqa-potion-code-16m-v2-v1-${{ runner.os }}-${{ runner.arch }}
-      - name: Run all SWE-QA20 repositories through the Rust MCP server
-        env:
-          ZVEC_GREP_API_KEY: ${{ secrets.QWEN_EMBEDDING_API_KEY }}
-          ZVEC_GREP_ENDPOINT: ${{ vars.QWEN_EMBEDDING_ENDPOINT }}
-        run: |
-          node benchmarks/zg-retrieval/run.mjs \
-            --package "$RUNNER_TEMP/package/candidate.tgz" \
-            --output "$RUNNER_TEMP/sweqa" \
-            --corpus "$RUNNER_TEMP/corpus" \
-            --model-cache "$RUNNER_TEMP/model-cache" \
-            --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
-            ${{ inputs.gold_stages && '--gold-stages' || '' }}
-      - name: Build the SWE-QA20 conclusion report
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        run: |
-          node benchmarks/zg-retrieval/ci-report.mjs \
-            --zg "$RUNNER_TEMP/sweqa/report.json" \
-            --output "$RUNNER_TEMP/sweqa"
-      - name: Publish SWE-QA20 results for this job
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        run: |
-          if [ -f "$RUNNER_TEMP/sweqa/summary.md" ]; then
-            cat "$RUNNER_TEMP/sweqa/summary.md" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo '## SWE-QA20: no report produced' >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Preserve SWE-QA20 conclusion report
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ inputs.artifact_prefix || 'retrieval' }}-zg-report
-          path: |
-            ${{ runner.temp }}/sweqa/report.json
-            ${{ runner.temp }}/sweqa/report.md
-            ${{ runner.temp }}/sweqa/summary.json
-            ${{ runner.temp }}/sweqa/summary.md
-            ${{ runner.temp }}/sweqa/scores.jsonl
-            ${{ runner.temp }}/sweqa/gold-stages.json
-          if-no-files-found: warn
-          retention-days: 14
-      - name: Preserve SWE-QA20 public evidence
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ inputs.artifact_prefix || 'retrieval' }}-zg-evidence
-          path: |
-            ${{ runner.temp }}/sweqa/
-            !${{ runner.temp }}/sweqa/consumer/**
-            !${{ runner.temp }}/sweqa/**/runtime-home/**
-          if-no-files-found: warn
-          retention-days: 14
-
-  beir:
-    name: BEIR / four datasets (20 queries)
-    env:
-      RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
-    needs: [authorize, package-candidate]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 360
-    steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.authorize.outputs.harness-commit }}
+          repository: zvec-ai/zvec-grep
+          ref: ${{ env.SOURCE_SHA }}
+          path: core
           persist-credentials: false
-      - uses: ./.github/actions/retrieval-authorize
-        id: access
-      - uses: actions/download-artifact@v8
+      - uses: actions/setup-node@v6
         with:
-          name: package-${{ inputs.artifact_prefix || 'retrieval' }}-candidate
-          path: ${{ runner.temp }}/package
-      - name: Verify the candidate package identity
+          node-version: 24
+      - name: Verify all source revisions, query texts and gold definitions
         run: |
-          node benchmarks/shared/rust-package-cache.mjs verify \
-            --directory "$RUNNER_TEMP/package" \
-            --commit "${{ needs.package-candidate.outputs.candidate-commit }}"
-      - uses: actions/setup-python@v6
+          set -euo pipefail
+          python3 "$KIT/fetch-public.py" --checkout core --root "$RUNNER_TEMP/corpora"
+          node "$KIT/prepare.mjs" core "$RUNNER_TEMP/corpora/sweqa" \
+            "$RUNNER_TEMP/corpora/quarry" "$RUNNER_TEMP/tasks.json"
+      - uses: actions/upload-artifact@v7
         with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: benchmarks/zg-retrieval/expansion/requirements-beir.txt
-      - name: Install the pinned BEIR Parquet reader
-        run: python -m pip install --requirement benchmarks/zg-retrieval/expansion/requirements-beir.txt
-      - name: Cache the Bekko model
-        if: inputs.embedding == 'local'
-        uses: actions/cache@v5
-        with:
-          path: ${{ runner.temp }}/beir-model-cache
-          key: retrieval-bekko-256-int8-v1-${{ runner.os }}-${{ runner.arch }}
-      - name: Run BEIR retrieval suite
-        env:
-          ZVEC_GREP_API_KEY: ${{ secrets.QWEN_EMBEDDING_API_KEY }}
-          ZVEC_GREP_ENDPOINT: ${{ vars.QWEN_EMBEDDING_ENDPOINT }}
-        run: |
-          node benchmarks/zg-retrieval/expansion/run.mjs \
-            --suite beir \
-            --package "$RUNNER_TEMP/package/candidate.tgz" \
-            --output "$RUNNER_TEMP/beir" \
-            --model-cache "$RUNNER_TEMP/beir-model-cache" \
-            --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
-            ${{ inputs.gold_stages && '--gold-stages' || '' }}
-      - name: Publish BEIR results for this job
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        run: |
-          if [ -f "$RUNNER_TEMP/beir/report.md" ]; then
-            cat "$RUNNER_TEMP/beir/report.md" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo '## BEIR: no report produced' >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Preserve BEIR report
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ inputs.artifact_prefix || 'retrieval' }}-beir-report
-          path: |
-            ${{ runner.temp }}/beir/report.json
-            ${{ runner.temp }}/beir/report.md
-            ${{ runner.temp }}/beir/gold-stages.json
-          if-no-files-found: warn
-          retention-days: 14
-      - name: Preserve BEIR public evidence
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ inputs.artifact_prefix || 'retrieval' }}-beir-evidence
-          path: |
-            ${{ runner.temp }}/beir/evidence/
-            !${{ runner.temp }}/beir/evidence/**/runtime-home/**
-          if-no-files-found: warn
-          retention-days: 14
-
-  duretrieval:
-    name: DuRetrieval / Chinese web search (10 queries)
-    env:
-      RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
-    needs: [authorize, package-candidate]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 360
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.authorize.outputs.harness-commit }}
-          persist-credentials: false
-      - uses: ./.github/actions/retrieval-authorize
-        id: access
-      - uses: actions/download-artifact@v8
-        with:
-          name: package-${{ inputs.artifact_prefix || 'retrieval' }}-candidate
-          path: ${{ runner.temp }}/package
-      - name: Verify the candidate package identity
-        run: |
-          node benchmarks/shared/rust-package-cache.mjs verify \
-            --directory "$RUNNER_TEMP/package" \
-            --commit "${{ needs.package-candidate.outputs.candidate-commit }}"
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: benchmarks/zg-retrieval/expansion/requirements-duretrieval.txt
-      - name: Install the pinned Parquet reader
-        run: python -m pip install --requirement benchmarks/zg-retrieval/expansion/requirements-duretrieval.txt
-      - name: Cache the Bekko model
-        if: inputs.embedding == 'local'
-        uses: actions/cache@v5
-        with:
-          path: ${{ runner.temp }}/duretrieval-model-cache
-          key: retrieval-bekko-256-int8-v1-${{ runner.os }}-${{ runner.arch }}
-      - name: Run DuRetrieval pilot
-        env:
-          ZVEC_GREP_API_KEY: ${{ secrets.QWEN_EMBEDDING_API_KEY }}
-          ZVEC_GREP_ENDPOINT: ${{ vars.QWEN_EMBEDDING_ENDPOINT }}
-        run: |
-          node benchmarks/zg-retrieval/expansion/run.mjs \
-            --suite duretrieval \
-            --package "$RUNNER_TEMP/package/candidate.tgz" \
-            --output "$RUNNER_TEMP/duretrieval" \
-            --model-cache "$RUNNER_TEMP/duretrieval-model-cache" \
-            --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
-            ${{ inputs.gold_stages && '--gold-stages' || '' }}
-      - name: Publish DuRetrieval results for this job
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        run: |
-          if [ -f "$RUNNER_TEMP/duretrieval/report.md" ]; then
-            cat "$RUNNER_TEMP/duretrieval/report.md" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo '## DuRetrieval: no report produced' >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Preserve DuRetrieval report
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ inputs.artifact_prefix || 'retrieval' }}-duretrieval-report
-          path: |
-            ${{ runner.temp }}/duretrieval/report.json
-            ${{ runner.temp }}/duretrieval/report.md
-            ${{ runner.temp }}/duretrieval/gold-stages.json
-          if-no-files-found: warn
-          retention-days: 14
-      - name: Preserve DuRetrieval public evidence
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ inputs.artifact_prefix || 'retrieval' }}-duretrieval-evidence
-          path: |
-            ${{ runner.temp }}/duretrieval/evidence/
-            !${{ runner.temp }}/duretrieval/evidence/**/runtime-home/**
-          if-no-files-found: warn
-          retention-days: 14
-
-  quarry:
-    name: Quarry / eight languages (20 queries)
-    env:
-      RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
-    needs: [authorize, package-candidate]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 360
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.authorize.outputs.harness-commit }}
-          persist-credentials: false
-      - uses: ./.github/actions/retrieval-authorize
-        id: access
-      - uses: actions/download-artifact@v8
-        with:
-          name: package-${{ inputs.artifact_prefix || 'retrieval' }}-candidate
-          path: ${{ runner.temp }}/package
-      - name: Verify the candidate package identity
-        run: |
-          node benchmarks/shared/rust-package-cache.mjs verify \
-            --directory "$RUNNER_TEMP/package" \
-            --commit "${{ needs.package-candidate.outputs.candidate-commit }}"
-      - name: Cache the code model
-        if: inputs.embedding == 'local'
-        uses: actions/cache@v5
-        with:
-          path: ${{ runner.temp }}/quarry-model-cache
-          key: retrieval-quarry-potion-code-16m-v2-v1-${{ runner.os }}-${{ runner.arch }}
-      - name: Run Quarry retrieval suite
-        env:
-          ZVEC_GREP_API_KEY: ${{ secrets.QWEN_EMBEDDING_API_KEY }}
-          ZVEC_GREP_ENDPOINT: ${{ vars.QWEN_EMBEDDING_ENDPOINT }}
-        run: |
-          node benchmarks/zg-retrieval/expansion/run.mjs \
-            --suite quarry \
-            --package "$RUNNER_TEMP/package/candidate.tgz" \
-            --output "$RUNNER_TEMP/quarry" \
-            --model-cache "$RUNNER_TEMP/quarry-model-cache" \
-            --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
-            ${{ inputs.gold_stages && '--gold-stages' || '' }}
-      - name: Publish Quarry results for this job
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        run: |
-          if [ -f "$RUNNER_TEMP/quarry/report.md" ]; then
-            cat "$RUNNER_TEMP/quarry/report.md" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo '## Quarry: no report produced' >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Preserve Quarry report
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ inputs.artifact_prefix || 'retrieval' }}-quarry-report
-          path: |
-            ${{ runner.temp }}/quarry/report.json
-            ${{ runner.temp }}/quarry/report.md
-            ${{ runner.temp }}/quarry/gold-stages.json
-          if-no-files-found: warn
-          retention-days: 14
-      - name: Preserve Quarry public evidence
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ inputs.artifact_prefix || 'retrieval' }}-quarry-evidence
-          path: |
-            ${{ runner.temp }}/quarry/evidence/
-            !${{ runner.temp }}/quarry/evidence/**/runtime-home/**
-          if-no-files-found: warn
-          retention-days: 14
-
-  aacr:
-    name: AACR / search traces (seven enabled queries)
-    env:
-      RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
-    needs: [authorize, package-candidate]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 360
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.authorize.outputs.harness-commit }}
-          persist-credentials: false
-      - uses: ./.github/actions/retrieval-authorize
-        id: access
-      - uses: actions/download-artifact@v8
-        with:
-          name: package-${{ inputs.artifact_prefix || 'retrieval' }}-candidate
-          path: ${{ runner.temp }}/package
-      - name: Verify the candidate package identity
-        run: |
-          node benchmarks/shared/rust-package-cache.mjs verify \
-            --directory "$RUNNER_TEMP/package" \
-            --commit "${{ needs.package-candidate.outputs.candidate-commit }}"
-      - name: Cache the code model
-        if: inputs.embedding == 'local'
-        uses: actions/cache@v5
-        with:
-          path: ${{ runner.temp }}/aacr-model-cache
-          key: retrieval-aacr-potion-code-16m-v2-v1-${{ runner.os }}-${{ runner.arch }}
-      - name: Run AACR retrieval suite
-        env:
-          ZVEC_GREP_API_KEY: ${{ secrets.QWEN_EMBEDDING_API_KEY }}
-          ZVEC_GREP_ENDPOINT: ${{ vars.QWEN_EMBEDDING_ENDPOINT }}
-        run: |
-          node benchmarks/zg-retrieval/expansion/run.mjs \
-            --suite aacr \
-            --package "$RUNNER_TEMP/package/candidate.tgz" \
-            --output "$RUNNER_TEMP/aacr" \
-            --model-cache "$RUNNER_TEMP/aacr-model-cache" \
-            --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
-            ${{ inputs.gold_stages && '--gold-stages' || '' }}
-      - name: Publish AACR results for this job
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        run: |
-          if [ -f "$RUNNER_TEMP/aacr/report.md" ]; then
-            cat "$RUNNER_TEMP/aacr/report.md" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo '## AACR: no report produced' >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Preserve AACR report
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ inputs.artifact_prefix || 'retrieval' }}-aacr-report
-          path: |
-            ${{ runner.temp }}/aacr/report.json
-            ${{ runner.temp }}/aacr/report.md
-            ${{ runner.temp }}/aacr/gold-stages.json
-          if-no-files-found: warn
-          retention-days: 14
-      - name: Preserve AACR public evidence
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ inputs.artifact_prefix || 'retrieval' }}-aacr-evidence
-          path: |
-            ${{ runner.temp }}/aacr/evidence/
-            !${{ runner.temp }}/aacr/evidence/**/runtime-home/**
-          if-no-files-found: warn
-          retention-days: 14
-
-  results:
-    name: Retrieval results
-    env:
-      RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
-    if: ${{ always() && needs.authorize.result == 'success' }}
-    needs:
-      [
-        authorize,
-        quality-contract,
-        package-candidate,
-        sweqa,
-        beir,
-        duretrieval,
-        quarry,
-        aacr,
-      ]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.authorize.outputs.harness-commit }}
-          persist-credentials: false
-      - uses: ./.github/actions/retrieval-authorize
-        id: access
-      - name: Download ZG report
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ inputs.artifact_prefix || 'retrieval' }}-zg-report
-          path: ${{ runner.temp }}/results-input/zg
-      - name: Download BEIR report
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ inputs.artifact_prefix || 'retrieval' }}-beir-report
-          path: ${{ runner.temp }}/results-input/beir
-      - name: Download DuRetrieval report
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ inputs.artifact_prefix || 'retrieval' }}-duretrieval-report
-          path: ${{ runner.temp }}/results-input/duretrieval
-      - name: Download Quarry report
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ inputs.artifact_prefix || 'retrieval' }}-quarry-report
-          path: ${{ runner.temp }}/results-input/quarry
-      - name: Download AACR report
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ inputs.artifact_prefix || 'retrieval' }}-aacr-report
-          path: ${{ runner.temp }}/results-input/aacr
-      - name: Build the unified results page
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        env:
-          RETRIEVAL_JOB_RESULTS: ${{ toJSON(needs) }}
-          RETRIEVAL_HARNESS_COMMIT: ${{ needs.authorize.outputs.harness-commit }}
-          RETRIEVAL_CANDIDATE_REF: ${{ inputs.candidate_ref }}
-          RETRIEVAL_CANDIDATE_COMMIT: ${{ needs.package-candidate.outputs.candidate-commit }}
-        run: |
-          node benchmarks/zg-retrieval/expansion/combined.mjs \
-            --zg "$RUNNER_TEMP/results-input/zg/report.json" \
-            --beir "$RUNNER_TEMP/results-input/beir/report.json" \
-            --duretrieval "$RUNNER_TEMP/results-input/duretrieval/report.json" \
-            --quarry "$RUNNER_TEMP/results-input/quarry/report.json" \
-            --aacr "$RUNNER_TEMP/results-input/aacr/report.json" \
-            --output "$RUNNER_TEMP/retrieval-results"
-      - name: Publish the unified results page
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        run: |
-          if [ -f "$RUNNER_TEMP/retrieval-results/summary.md" ]; then
-            cat "$RUNNER_TEMP/retrieval-results/summary.md" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo '## Retrieval-only: FAILED' >> "$GITHUB_STEP_SUMMARY"
-            echo 'No validated results table was produced. Inspect the failed job; missing results are not zero scores.' >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Preserve the combined results
-        if: ${{ always() && steps.access.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ inputs.artifact_prefix || 'retrieval' }}-results
-          path: |
-            ${{ runner.temp }}/retrieval-results/summary.md
-            ${{ runner.temp }}/retrieval-results/summary.json
-            ${{ runner.temp }}/retrieval-results/reports/
+          name: exact-inputs
+          path: ${{ runner.temp }}/tasks.json
           if-no-files-found: error
-          overwrite: true
+          retention-days: 14
+
+  pilot:
+    needs: [package, protocol]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SUITE: sweqa
+      SHARD: "2"
+      PHASE: pilot
+    steps: &rank_steps
+      - uses: actions/checkout@v6
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: zvec-ai/zvec-grep
+          ref: ${{ env.SOURCE_SHA }}
+          path: core
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: exact-native
+          path: ${{ runner.temp }}/native
+      - uses: actions/download-artifact@v8
+        with:
+          name: exact-inputs
+          path: ${{ runner.temp }}/inputs
+      - name: Prepare the locked repositories assigned to this shard
+        run: |
+          set -euo pipefail
+          tar xzf "$RUNNER_TEMP/native/zg.tgz" -C "$RUNNER_TEMP/native"
+          python3 "$KIT/fetch-public.py" --checkout core --root "$RUNNER_TEMP/corpora" \
+            --tasks "$RUNNER_TEMP/inputs/tasks.json" --suite "$SUITE" --shard "$SHARD" \
+            --phase "$PHASE" --output "$RUNNER_TEMP/inputs/shard.json"
+      - name: Build Qwen indexes and score all live FP16 fragments
+        env:
+          ZVEC_GREP_API_KEY: ${{ secrets.QWEN_EMBEDDING_API_KEY }}
+          ZVEC_GREP_ENDPOINT: ${{ vars.QWEN_EMBEDDING_ENDPOINT }}
+        run: |
+          set -euo pipefail
+          test -n "$ZVEC_GREP_API_KEY"
+          test -n "$ZVEC_GREP_ENDPOINT"
+          echo "::add-mask::$ZVEC_GREP_ENDPOINT"
+          package="$RUNNER_TEMP/native/package"
+          export LD_LIBRARY_PATH="$package/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          python3 "$KIT/remote-check.py" rank "$KIT/run.py" --model qwen/qwen3.7-text-embedding --jobs 1 \
+            --tasks "$RUNNER_TEMP/inputs/shard.json" --checkout "$GITHUB_WORKSPACE/core" \
+            --zg "$package/bin/zg" --library "$package/lib/libzvec_c_api.so" \
+            --linear "$KIT/linear_scan.py" --score "$KIT/score.mjs" \
+            --work "$RUNNER_TEMP/indexes" --out "$RUNNER_TEMP/ranks" --model-cache "$RUNNER_TEMP/models"
+      - name: Verify identical Potion and Qwen candidates and check the ranks
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          kit = Path(os.environ["KIT"])
+          tasks = json.loads((root / "inputs/shard.json").read_text())["tasks"]
+          groups = sorted({t["group"] for t in tasks})
+          dest = root / "ranks" / "fingerprints"
+          dest.mkdir()
+          for group in groups:
+              expected = json.loads((kit / "potion-fingerprints" / (group + ".json")).read_text())
+              output = dest / (group + ".json")
+              subprocess.run([sys.executable, kit / "corpus_fingerprint.py",
+                              "--library", root / "native/package/lib/libzvec_c_api.so",
+                              "--index", root / "indexes" / group / "src/.zvec-grep/index",
+                              "--output", output], check=True,
+                             env=dict(os.environ, LD_LIBRARY_PATH=str(root / "native/package/lib")))
+              actual = json.loads(output.read_text())
+              assert actual["paired_input_sha256"] == expected["paired_input_sha256"], (group, "candidate mismatch")
+          for task in tasks:
+              out = root / "ranks" / task["key"]
+              audit = json.loads((out / "audit.json").read_text())
+              exact = json.loads((out / "exact.json").read_text())
+              hnsw = json.loads((out / "hnsw.json").read_text())
+              assert audit["model"] == exact["model"] == hnsw["model"] == "qwen/qwen3.7-text-embedding"
+              assert audit["is_linear"] and audit["linear_flag_verified"] and audit["dimension"] == 1024
+              assert exact["key"] == hnsw["key"] == task["key"]
+              assert audit["fragments"] == exact["fragment_count"] > 0
+              assert not audit["incomplete_files"], (task["key"], "incomplete index")
+              if task["key"] in {"sweqa-requests-16", "quarry-01"}:
+                  check = out / "numerical-check.json"
+                  subprocess.run([sys.executable, kit / "validate_scores.py",
+                                  "--library", root / "native/package/lib/libzvec_c_api.so",
+                                  "--index", root / "indexes" / task["group"] / "src/.zvec-grep/index",
+                                  "--trace", out / "trace.jsonl", "--linear", out / "linear.jsonl.gz",
+                                  "--output", check], check=True,
+                                 env=dict(os.environ, LD_LIBRARY_PATH=str(root / "native/package/lib")))
+                  n = json.loads(check.read_text())
+                  assert n["fragments"] == n["validated"] == audit["fragments"]
+                  assert n["topk_overlap"] == n["k"] == 50, n
+                  assert n["max_abs_error"] < 0.001, n
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: exact-qwen-${{ env.PHASE }}-${{ env.SUITE }}-${{ env.SHARD }}
+          path: |
+            ${{ runner.temp }}/ranks/*/audit.json
+            ${{ runner.temp }}/ranks/*/exact.json
+            ${{ runner.temp }}/ranks/*/hnsw.json
+            ${{ runner.temp }}/ranks/*/numerical-check.json
+            ${{ runner.temp }}/ranks/*/linear.jsonl.gz
+            ${{ runner.temp }}/ranks/*/hnsw-*.jsonl.gz
+            ${{ runner.temp }}/ranks/fingerprints/*.json
+          if-no-files-found: error
+          retention-days: 14
+
+  rank:
+    needs: pilot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      SUITE: ${{ matrix.suite }}
+      SHARD: ${{ matrix.shard }}
+      PHASE: remaining
+    strategy:
+      fail-fast: true
+      max-parallel: 2
+      matrix:
+        suite: [sweqa, quarry]
+        shard: [0, 1, 2, 3]
+    steps: *rank_steps
+
+  aggregate:
+    needs: rank
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: exact-inputs
+          path: ${{ runner.temp }}/inputs
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: exact-qwen-*
+          path: ${{ runner.temp }}/ranks
+          merge-multiple: true
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Combine the 40 questions and both retrieval methods
+        run: |
+          set -euo pipefail
+          test "$(find "$RUNNER_TEMP/ranks" -name exact.json | wc -l)" -eq 40
+          test "$(find "$RUNNER_TEMP/ranks" -name hnsw.json | wc -l)" -eq 40
+          node "$KIT/combine.mjs" "$RUNNER_TEMP/inputs/tasks.json" "$RUNNER_TEMP/ranks" "$RUNNER_TEMP/summary"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: qwen-summary
+          path: ${{ runner.temp }}/summary/
+          if-no-files-found: error
           retention-days: 14

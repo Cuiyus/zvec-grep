@@ -1,0 +1,47 @@
+diff --git a/rust/crates/zg-engine/src/pipelines/indexing/pipeline.rs b/rust/crates/zg-engine/src/pipelines/indexing/pipeline.rs
+index 3d9de3c62..5341d80c4 100644
+--- a/rust/crates/zg-engine/src/pipelines/indexing/pipeline.rs
++++ b/rust/crates/zg-engine/src/pipelines/indexing/pipeline.rs
+@@ -1074,7 +1074,8 @@ async fn extract_candidate(
+     // The model is read after preparation, so a path with no text leaves the
+     // index even when no embedding model is ready yet.
+     let model = model_for_content(context, ContentKind::Text)?;
+-    let options = index_chunk_options(model.info().max_input_tokens(), Some(source.text()));
++    // Paired benchmark: keep Potion's native chunk and metadata budget for both models.
++    let options = index_chunk_options(Some(1024), Some(source.text()));
+     let graph = context
+         .workspace
+         .index()
+diff --git a/rust/crates/zg-engine/src/storage/fragments/mod.rs b/rust/crates/zg-engine/src/storage/fragments/mod.rs
+index 043c282f4..68aaa1cd7 100644
+--- a/rust/crates/zg-engine/src/storage/fragments/mod.rs
++++ b/rust/crates/zg-engine/src/storage/fragments/mod.rs
+@@ -304,10 +304,26 @@ impl Fragments {
+             filter,
+             &["document_id", "entity_id", "file_id"],
+         )?;
+-        native(index.query(&request), "search vector index")?
++        let hits = native(index.query(&request), "search vector index")?
+             .into_iter()
+             .map(|doc| decode_search_hit(&doc, StorageSearchPath::Vector))
+-            .collect()
++            .collect::<EngineResult<Vec<_>>>()?;
++        if let Some(path) = std::env::var_os("ZG_EXPERIMENT_VECTOR_TRACE") {
++            use std::io::Write;
++            let hnsw: Vec<_> = hits.iter().map(|hit| serde_json::json!({
++                "document_id": hit.document_id, "entity_id": hit.entity_id.as_str(),
++                "file_id": hit.file_id.get(), "score": hit.score
++            })).collect();
++            let row = serde_json::json!({
++                "model": model, "vector": vector, "depth": limit,
++                "filter": filter, "hnsw": hnsw
++            });
++            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)
++                .map_err(|e| corrupt(format!("open benchmark vector trace: {e}")))?;
++            writeln!(file, "{row}")
++                .map_err(|e| corrupt(format!("write benchmark vector trace: {e}")))?;
++        }
++        Ok(hits)
+     }
+ 
+     fn index(&self, model: &str) -> EngineResult<&Collection> {
