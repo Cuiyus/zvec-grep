@@ -1,8 +1,13 @@
 name: SWE-QA Bench
-run-name: SWE-QA code-query pilot v3 / four tasks / qwen4-max
+run-name: SWE-QA code-query pilot v3 / ${{ inputs.conan_control_only && 'retry Conan control' || 'four tasks' }} / qwen4-max
 
 on:
   workflow_dispatch:
+    inputs:
+      conan_control_only:
+        description: Retry only the failed Conan control from the original v3 run
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -10,6 +15,7 @@ permissions:
 env:
   CANDIDATE_COMMIT: 202101f2ffc0e51f19f5e35c0bce886482eab4e3
   SWE_QA_MODEL: qwen4-max
+  PILOT_ARMS: ${{ inputs.conan_control_only && 'control' || 'control treatment' }}
   SWE_QA_MODEL_BASE_URL: ${{ vars.SWE_QA_MODEL_BASE_URL }}
 
 jobs:
@@ -65,13 +71,14 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        task: [xarray-32, pylint-14, conan-19, sympy-26]
+        task: ${{ fromJSON(inputs.conan_control_only && '["conan-19"]' || '["xarray-32","pylint-14","conan-19","sympy-26"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
       - *authorize
       - uses: actions/checkout@v6
         with:
+          ref: ${{ inputs.conan_control_only && '4ae839e33c46cabaee15f829eec437fdc7c77c45' || github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
@@ -97,15 +104,15 @@ jobs:
             --references "$suite/zg_bench/swe_qa/data/references.json" --dataset "$suite/datasets"
           jobs_dir="$RUNNER_TEMP/pilot-evidence"
           mkdir -p "$jobs_dir"
-          for arm in control treatment; do
+          for arm in $PILOT_ARMS; do
             uv run --project "$suite" python "$suite/pilot/pilot.py" "$arm" "$TASK_NAME" \
               --model "$SWE_QA_MODEL" --jobs-dir "$jobs_dir" --package "$RUNNER_TEMP/package/candidate.tgz" \
               --dry-run > "$jobs_dir/planned-$arm.txt"
           done
           sha256sum "$suite/pilot/treatment-prompt.txt" "$suite/datasets/$TASK_NAME/instruction.md" > "$jobs_dir/input-hashes.txt"
           jq -n --arg task "$TASK_NAME" --arg model "$SWE_QA_MODEL" --arg candidate "$CANDIDATE_COMMIT" \
-            --arg harness "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
-            '{task:$task,model:$model,judge_model:$model,candidate_commit:$candidate,harness_commit:$harness,run_id:$run,run_attempt:$attempt,embedding:"local/potion-code-16m-v2",arms:["control","treatment"],trials_per_arm:1}' > "$jobs_dir/manifest.json"
+            --arg harness "$(git rev-parse HEAD)" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg arms "$PILOT_ARMS" \
+            '{task:$task,model:$model,judge_model:$model,candidate_commit:$candidate,harness_commit:$harness,run_id:$run,run_attempt:$attempt,embedding:"local/potion-code-16m-v2",arms:($arms|split(" ")),trials_per_arm:1}' > "$jobs_dir/manifest.json"
       - name: Run both independent trials and score each completed answer
         env:
           GLM_API_KEY: ${{ secrets.SWE_QA_CODE_QUERY_V3_48237399603_KEY }}
@@ -117,7 +124,7 @@ jobs:
           suite=benchmarks/swe-qa-bench
           jobs_dir="$RUNNER_TEMP/pilot-evidence"
           failed=0
-          for arm in control treatment; do
+          for arm in $PILOT_ARMS; do
             if ! uv run --project "$suite" python "$suite/pilot/pilot.py" "$arm" "$TASK_NAME" \
               --model "$SWE_QA_MODEL" --jobs-dir "$jobs_dir" --package "$RUNNER_TEMP/package/candidate.tgz"; then
               echo "::error::$TASK_NAME $arm trial failed"
