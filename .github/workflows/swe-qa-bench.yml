@@ -1,5 +1,5 @@
 name: SWE-QA Bench
-run-name: SWE-QA code-query pilot v2 / four tasks / qwen4-max
+run-name: SWE-QA code-query pilot v3 / four tasks / qwen4-max
 
 on:
   workflow_dispatch:
@@ -108,7 +108,7 @@ jobs:
             '{task:$task,model:$model,judge_model:$model,candidate_commit:$candidate,harness_commit:$harness,run_id:$run,run_attempt:$attempt,embedding:"local/potion-code-16m-v2",arms:["control","treatment"],trials_per_arm:1}' > "$jobs_dir/manifest.json"
       - name: Run both independent trials and score each completed answer
         env:
-          GLM_API_KEY: ${{ secrets.SWE_QA_CODE_QUERY_V2_48233048848_KEY }}
+          GLM_API_KEY: ${{ secrets.SWE_QA_CODE_QUERY_V3_48237399603_KEY }}
           TASK_NAME: ${{ matrix.task }}
           ZG_BENCH_INDEX_SEED_DIR: ${{ runner.temp }}/swe-qa-index-seed
         run: |
@@ -135,7 +135,7 @@ jobs:
         id: secret-scan
         if: always() && steps.authorize.outcome == 'success'
         env:
-          GLM_API_KEY: ${{ secrets.SWE_QA_CODE_QUERY_V2_48233048848_KEY }}
+          GLM_API_KEY: ${{ secrets.SWE_QA_CODE_QUERY_V3_48237399603_KEY }}
         run: |
           set -euo pipefail
           test -d "$RUNNER_TEMP/pilot-evidence"
