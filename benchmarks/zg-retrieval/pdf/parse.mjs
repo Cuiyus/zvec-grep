@@ -43,21 +43,10 @@ export function parseDetail(
     const line = raw.trim();
     if (!line) continue;
     boxLines = undefined;
-    let m;
-    if ((m = /^File\s*: ?(.*)$/i.exec(line))) {
-      assert.ok(!path || item, "file without results");
-      // The CLI prints one separator space. Further spaces may belong to the file.
-      path = m[1].replaceAll("\\", "/");
-      if (!docMap.has(path)) path = path.trimStart();
-      assert.ok(path, "missing result file");
-      if (paths.isAbsolute(path))
-        path = paths.relative(root, paths.resolve(path)).replaceAll("\\", "/");
-      assert.ok(docMap.has(path), `unrecognized result file: ${path}`);
-      item = undefined;
-    } else if (/^#\s*\d/.test(line)) {
+    if (/^#\s*\d/.test(line)) {
       assert.ok(path, "result without file");
       // Preserve the exact summary for replay of earlier metadata hashes.
-      m = /^#\s*(\d+)(?:\s(.*))?$/.exec(raw.trimStart());
+      const m = /^#\s*(\d+)(?:\s(.*))?$/.exec(raw.trimStart());
       assert.ok(m, "invalid native rank");
       item = {
         rank: Number(m[1]),
@@ -67,31 +56,54 @@ export function parseDetail(
         boxes: [],
       };
       items.push(item);
-    } else if (/^Pages\b/i.test(line)) {
+      continue;
+    }
+
+    // Split once so a label like "Pages scanned" cannot supply entity pages.
+    // The CLI prints one separator space. Further spaces may belong to a path.
+    const field = /^([^:]+): ?(.*)$/.exec(line);
+    if (!field) {
+      if (/^No matches\.?$/i.test(line)) empty = true;
+      if (/^Matched\b/i.test(line))
+        assert.fail("invalid matched page metadata");
+      continue;
+    }
+    const key = field[1].trimEnd().toLowerCase();
+    const value = field[2].trimStart();
+    if (key === "file") {
+      assert.ok(!path || item, "file without results");
+      path = field[2].replaceAll("\\", "/");
+      if (!docMap.has(path)) path = path.trimStart();
+      assert.ok(path, "missing result file");
+      if (paths.isAbsolute(path))
+        path = paths.relative(root, paths.resolve(path)).replaceAll("\\", "/");
+      assert.ok(docMap.has(path), `unrecognized result file: ${path}`);
+      item = undefined;
+    } else if (key === "pages") {
       assert.ok(item && item.pages.length === 0, "ambiguous pages");
-      item.pages = parsePages(
-        line.replace(/^Pages\s*:\s*/i, ""),
-        docMap.get(path).pages,
-        false,
-      );
-    } else if (/^Matched\b/i.test(line)) {
+      item.pages = parsePages(value, docMap.get(path).pages, false);
+    } else if (key === "matched") {
       assert.ok(item, "matched pages without result");
       assert.ok(!item.matched_pages, "duplicate matched pages metadata");
-      item.matched_pages = parsePages(
-        line.replace(/^Matched\s*:\s*pages\s*:\s*/i, ""),
-        docMap.get(path).pages,
-        true,
-      );
-    } else if (item && line.startsWith("Boxes:")) {
-      boxLines = [line];
+      const pages = /^pages\s*:\s*(.*)$/i.exec(value);
+      assert.ok(pages, "invalid matched page metadata");
+      item.matched_pages = parsePages(pages[1], docMap.get(path).pages, true);
+    } else if (/^matched\s+pages$/.test(key)) {
+      // A missing colon in "Matched: pages:..." must not trigger whole-entity fallback.
+      assert.fail("invalid matched page metadata");
+    } else if (item && key === "boxes") {
+      boxLines = [value ? "Boxes: " + value : "Boxes:"];
       item.boxLines = boxLines;
-    } else if ((m = /^Files:\s*(\d+)$/.exec(line))) {
-      files = Number(m[1]);
-    } else if (/^(?:Reason:\s*)?No matches\.?$/.test(line)) {
+    } else if (key === "files" && /^\d+$/.test(value)) {
+      files = Number(value);
+    } else if (key === "reason" && /^No matches\.?$/i.test(value)) {
       empty = true;
-    } else if (/^Coverage:\s*rg_(?:exhaustive|truncated)\b/.test(line)) {
+    } else if (
+      key === "coverage" &&
+      /^rg_(?:exhaustive|truncated)\b/i.test(value)
+    ) {
       assert.fail("unexpected search coverage");
-    } else if (/^Status:\s*(?:possibly_stale|stale)\b/.test(line)) {
+    } else if (key === "status" && /^(?:possibly_stale|stale)\b/i.test(value)) {
       assert.fail("stale PDF status");
     }
   }

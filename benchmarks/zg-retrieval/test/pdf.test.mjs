@@ -75,6 +75,49 @@ test("only native locations are required for PDF page ranking", () => {
   );
 });
 
+test("PDF fields tolerate padding and ignore unrelated statistics", () => {
+  const decorated = pointDetail
+    .replace("File:", "FILE :")
+    .replace(
+      "  Pages: 2,4",
+      "  Pages scanned: 100\n  pages : 2, 4\n  Matched terms: 3",
+    )
+    .replace("  Boxes:", "  BOXES :");
+  const [original] = parseDetail(pointDetail, pointContext);
+  assert.deepEqual(parseDetail(decorated, pointContext), [original]);
+  const matched = decorated.replace(
+    "  Status:",
+    "  MATCHED : Pages : 4\n  Status:",
+  );
+  assert.deepEqual(parseDetail(matched, pointContext), [
+    { ...original, matched_pages: [4] },
+  ]);
+  assert.deepEqual(parseDetail("REASON : No matches.", context), []);
+});
+
+test("field spacing and case cannot hide contradictory PDF evidence", () => {
+  for (const [field, changed, error] of [
+    [
+      "Coverage: ranked_sample",
+      "Coverage : rg_exhaustive",
+      /unexpected search coverage/,
+    ],
+    [
+      "Coverage: ranked_sample",
+      "coverage:\tRG_TRUNCATED",
+      /unexpected search coverage/,
+    ],
+    ["Files: 1", "FILES : 2", /file count mismatch/],
+    ["Status: fresh", "status : possibly_stale", /stale PDF status/],
+  ]) {
+    assert.throws(
+      () => parseDetail(pointDetail.replace(field, changed), pointContext),
+      error,
+      changed,
+    );
+  }
+});
+
 test("PDF replay prefers exact file names over display padding", () => {
   const documents = [
     ...pointContext.documents,
@@ -131,6 +174,9 @@ test("Matched pages stay separate from full entity pages and geometry", () => {
 });
 test("Matched metadata rejects malformed, duplicate, and invalid page references", () => {
   const cases = [
+    ["  Matched", /invalid matched page metadata/],
+    ["  Matched :", /invalid matched page metadata/],
+    ["  Matched : 2", /invalid matched page metadata/],
     ["  Matched: pages:", /invalid matched page metadata/],
     ["  Matched: pages:2,", /invalid matched page metadata/],
     ["  Matched: pages:,2", /invalid matched page metadata/],
