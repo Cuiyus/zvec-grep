@@ -382,8 +382,8 @@ export function markdownPilotReport(report) {
       "",
       `Published scores use \`${report.original_qa_gold.id}\`, suffix matching and all queries. Reviewed scores use \`${report.qa_gold.id}\`, exact paths and omit disputed questions from quality means. Completion and latency cover all queries.`,
       "",
-      "| Mode | Labels | Queries scored | File Hit@1 | Entity Hit@1 | Entity Recall@10 |",
-      "| --- | --- | ---: | ---: | ---: | ---: |",
+      "| Mode | Labels | File Hit@1 | Entity Hit@1 | Entity Recall@10 |",
+      "| --- | --- | ---: | ---: | ---: |",
     );
     for (const row of report.summary)
       for (const [label, result] of [
@@ -394,7 +394,7 @@ export function markdownPilotReport(report) {
         const pct = (n) =>
           Number.isFinite(n) ? `${(n * 100).toFixed(2)}%` : "N/A";
         lines.push(
-          `| zg-${row.mode} | ${label} | ${group?.entity.metric_task_counts.recall_at_10 ?? 0}/${planned} | ${pct(result?.metrics.file_hit_at_1)} | ${pct(group?.entity.hit_at_1)} | ${pct(group?.entity.recall_at_10)} |`,
+          `| zg-${row.mode} | ${label} | ${pct(result?.metrics.file_hit_at_1)} | ${pct(group?.entity.hit_at_1)} | ${pct(group?.entity.recall_at_10)} |`,
         );
       }
     lines.push("");
@@ -1021,6 +1021,7 @@ export async function main(args = process.argv.slice(2)) {
         calls.push(
           scoreGoldStages({
             capture,
+            rawSha256: call?.raw_sha256,
             pair,
             items: call?.items ?? [],
             taskId: row.task_id,

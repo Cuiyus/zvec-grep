@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { writeJson } from "../core/io.mjs";
+import { objectHash, writeJson } from "../core/io.mjs";
 import { GOLD_STAGES, summarizeGoldStages } from "../metrics/gold-stages.mjs";
 
 const REPORT_ROWS = GOLD_STAGES.filter(({ label }) => label).map(
@@ -16,6 +16,34 @@ const meanWithin = (count, maximum) =>
   Number.isFinite(count) && count >= 0 && count <= maximum + 1e-9;
 const displayCount = (count) => Number(count.toFixed(6));
 
+// Shard order can change on replay. Bind each response to its own position.
+export function stageResponseHash(calls) {
+  const inputs = [];
+  for (const { task_id, mode, repetition, raw_sha256, state } of calls) {
+    // The runner pads missing calls with unobserved stage records.
+    if (state === "unobserved" && raw_sha256 === undefined) continue;
+    if (typeof raw_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(raw_sha256))
+      return null;
+    inputs.push(JSON.stringify([task_id, mode, repetition, raw_sha256]));
+  }
+  return inputs.length ? objectHash(inputs.sort()) : null;
+}
+
+function reportResponseHash(report) {
+  // SWE-QA hashes all repetitions before compacting the observations.
+  if (report.tasks) return report.responses_sha256;
+  return stageResponseHash(
+    report.rows.flatMap(({ task_id, mode, calls }) =>
+      calls.map(({ repetition, raw_sha256 }) => ({
+        task_id,
+        mode,
+        repetition,
+        raw_sha256,
+      })),
+    ),
+  );
+}
+
 // Validate coverage before rendering stage reports.
 export function validateGoldStageSummary(summary, report) {
   assert.equal(
@@ -25,17 +53,31 @@ export function validateGoldStageSummary(summary, report) {
   );
   // Earlier reports had no Gold identity in their stage data. Schema 4
   // pilots can change evidence ranges without changing the target ID.
-  if (
+  const checkResponses =
     report &&
     (report.schema_version === 4 ||
-      summary.qa_gold !== undefined ||
-      report.gold_stages?.qa_gold !== undefined)
+      report.responses_sha256 !== undefined ||
+      summary.responses_sha256 !== undefined ||
+      report.gold_stages?.responses_sha256 !== undefined);
+  if (
+    checkResponses ||
+    (report &&
+      (summary.qa_gold !== undefined ||
+        report.gold_stages?.qa_gold !== undefined))
   ) {
     assert.ok(report.qa_gold, "Missing report Gold identity");
     assert.deepEqual(
       summary.qa_gold,
       report.qa_gold,
       "Stage Gold identity missing or different from the report",
+    );
+  }
+  if (checkResponses) {
+    const expected = reportResponseHash(report);
+    assert.match(expected, /^[a-f0-9]{64}$/, "Missing report response hashes");
+    assert.ok(
+      summary.responses_sha256 === expected,
+      "Stage responses differ from the report",
     );
   }
   const { calls, observed_calls, invalid_calls, groups } = summary;
@@ -92,8 +134,16 @@ export function validateGoldStageSummary(summary, report) {
   };
 }
 
+export function goldStageSummary(calls, qaGold) {
+  return {
+    ...summarizeGoldStages(calls),
+    qa_gold: qaGold,
+    responses_sha256: stageResponseHash(calls),
+  };
+}
+
 export async function writeGoldStages(directory, calls, qaGold) {
-  const summary = { ...summarizeGoldStages(calls), qa_gold: qaGold };
+  const summary = goldStageSummary(calls, qaGold);
   await writeJson(join(directory, "gold-stages.json"), { summary, calls });
   return summary;
 }
@@ -124,7 +174,7 @@ export function goldStagesMarkdown(report) {
       "",
       "### Gold coverage by retrieval stage",
       "",
-      "N/A — The stage summary is invalid or belongs to different Gold.",
+      "N/A — The stage summary is invalid or belongs to different Gold or responses.",
       "",
     ];
   }

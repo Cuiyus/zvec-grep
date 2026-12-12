@@ -4,7 +4,7 @@ import { PILOT_NAMES, PILOT_SUITES } from "../expansion/config.mjs";
 import { loadPilot } from "../expansion/datasets.mjs";
 import { pilotQaTargets } from "../expansion/gold.mjs";
 import { GOLD_STAGES, summarizeGoldStages } from "../metrics/gold-stages.mjs";
-import { validateGoldStageSummary } from "./gold-stages.mjs";
+import { stageResponseHash, validateGoldStageSummary } from "./gold-stages.mjs";
 import { validatePdfReport } from "./pdf.mjs";
 import { getPdfProfile } from "../pdf/hr/profiles.mjs";
 
@@ -72,11 +72,20 @@ function validateCalls(calls, tasks, repetitions, pairs) {
           (stage === "vector" && call.mode === "fts")
         )
           continue;
+        const covered = target.coverage?.[stage];
         assert.ok(
-          [true, false, null].includes(target.coverage?.[stage]),
+          covered === null ||
+            (call.state === "observed" && typeof covered === "boolean"),
           "Missing or invalid stage coverage",
         );
       }
+      if (call.state !== "observed")
+        assert.ok(
+          Object.values(target.ranks ?? {}).every(
+            (rank) => rank === "unobserved",
+          ),
+          "Unobserved call has stage ranks",
+        );
     }
   }
   const expected = Array.from({ length: repetitions }, (_, index) => index + 1);
@@ -163,9 +172,18 @@ async function buildSide(
       validateGoldStageSummary(cached, report);
       return { summary: cached, tasks };
     }
-    if (report.schema_version === 4)
+    if (report.schema_version === 4 || report.responses_sha256 !== undefined)
       assert.ok(trace.summary?.qa_gold, "Missing stage Gold identity");
     validateCalls(trace.calls, tasks, repetitions, pairs);
+    // Older traces without response hashes need the original embedded summary.
+    const digest = trace.summary?.responses_sha256 ?? cached?.responses_sha256;
+    if (digest !== undefined || !cached) {
+      assert.ok(digest, "Missing stage response hashes");
+      assert.ok(
+        stageResponseHash(trace.calls) === digest,
+        "Stage response hashes differ from per-call evidence",
+      );
+    }
     const rebuilt = summarizeGoldStages(trace.calls);
     const validated = validateGoldStageSummary(rebuilt);
     for (const summary of [trace.summary, cached]) {

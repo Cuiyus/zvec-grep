@@ -24,7 +24,7 @@ async function fixture(name, reviewedGoldId) {
     modes.map((mode) => {
       const targets = targetsForTask(pilot, task);
       const entry = gold.tasks[task.id];
-      // Hit only the disputed questions. The primary mean must still be zero.
+      // Only disputed questions have a File hit at rank one.
       const items = entry.dispute
         ? [
             {
@@ -35,6 +35,25 @@ async function fixture(name, reviewedGoldId) {
             },
           ]
         : [];
+      if (name === "quarry" && task === lock.tasks[0] && mode === "hybrid") {
+        // A rank-two result with unknown bytes affects Recall@10, not Hit@1.
+        const { path, start_line, end_line } = entry.targets[0];
+        items.push(
+          {
+            rank: 1,
+            path: "other.go",
+            range: { kind: "file" },
+            matched_by: null,
+          },
+          {
+            rank: 2,
+            path,
+            range: { kind: "text", start_line, end_line },
+            range_unverified_reason: "full_entity_range_unverified",
+            matched_by: null,
+          },
+        );
+      }
       const calls = [1, 2, 3, 4, 5].map((repetition) => ({
         repetition,
         status: "success",
@@ -105,9 +124,12 @@ test("Quarry runs all 20 questions and excludes disputes only in reviewed means"
     assert.equal(row.completed, 20);
     assert.equal(row.qa_retrieval.planned_tasks, 18);
     assert.equal(row.measurements.output_bytes_mean, 100 * 1024);
+    const { file, entity } = row.qa_retrieval.diagnostic;
+    assert.equal(file.metric_task_counts.hit_at_1, 18);
+    assert.equal(entity.metric_task_counts.hit_at_1, 18);
     assert.equal(
-      row.qa_retrieval.diagnostic.entity.metric_task_counts.recall_at_10,
-      18,
+      entity.metric_task_counts.recall_at_10,
+      row.mode === "hybrid" ? 17 : 18,
     );
     assert.equal(row.metrics.file_hit_at_1, 0);
     assert.equal(row.original.metrics.file_hit_at_1, 0.1);
@@ -116,7 +138,15 @@ test("Quarry runs all 20 questions and excludes disputes only in reviewed means"
   const markdown = markdownPilotReport(report);
   assert.match(markdown, /quarry20-entity-v3/);
   assert.match(markdown, /Disputed \(excluded\)/);
-  assert.match(markdown, /Reviewed \| 18\/20/);
+  assert.doesNotMatch(markdown, /Queries scored/);
+  assert.match(
+    markdown,
+    /zg-hybrid \| Published \| 10\.00% \| 0\.00% \| 0\.00% \|/,
+  );
+  assert.match(
+    markdown,
+    /zg-hybrid \| Reviewed \| 0\.00% \| 0\.00% \| 0\.00% \|/,
+  );
   const row = report.rows.find((row) => row.dispute);
   const { suites } = await buildTraceData({
     candidate: { reports: { quarry: report } },

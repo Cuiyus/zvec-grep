@@ -294,7 +294,9 @@ export async function buildCiSummary({
     preview: "full",
     index_counts: indexCounts,
     index_settings: indexSettings,
-    ...(zg?.gold_stages ? { gold_stages: zg.gold_stages } : {}),
+    ...(zg?.gold_stages
+      ? { gold_stages: zg.gold_stages, responses_sha256: zg.responses_sha256 }
+      : {}),
     ...(rows.some((row) => row.qa_retrieval)
       ? {
           qa_gold: suite.qa_gold,

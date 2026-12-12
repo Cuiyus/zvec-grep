@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { objectHash } from "../core/io.mjs";
 import { loadPilot } from "../expansion/datasets.mjs";
 import { pilotQaTargets } from "../expansion/gold.mjs";
 import {
@@ -10,6 +11,7 @@ import {
   summarizeGoldStages,
 } from "../metrics/gold-stages.mjs";
 import {
+  goldStageSummary,
   goldStagesMarkdown,
   writeGoldStages,
 } from "../reports/gold-stages.mjs";
@@ -25,11 +27,21 @@ function fixture(legacy = false) {
     const entry = (legacy ? gold.originalTasks : gold.tasks)[id];
     const pair = pilotQaTargets(entry);
     for (const mode of modes) {
-      rows.push({ task_id: id, mode, query, dispute: entry.dispute });
-      for (let repetition = 1; repetition <= 5; repetition++)
+      const row = {
+        task_id: id,
+        mode,
+        query,
+        dispute: entry.dispute,
+        calls: [],
+      };
+      rows.push(row);
+      for (let repetition = 1; repetition <= 5; repetition++) {
+        const raw_sha256 = objectHash([id, mode, repetition]);
+        row.calls.push({ repetition, raw_sha256 });
         calls.push(
           scoreGoldStages({
             capture: null,
+            rawSha256: legacy ? undefined : raw_sha256,
             items: [],
             taskId: id,
             pair,
@@ -38,10 +50,12 @@ function fixture(legacy = false) {
             qualification: entry.dispute ? "unavailable" : "diagnostic",
           }),
         );
+      }
     }
   }
-  const summary = summarizeGoldStages(calls);
-  if (!legacy) summary.qa_gold = qa_gold;
+  const summary = legacy
+    ? summarizeGoldStages(calls)
+    : goldStageSummary(calls, qa_gold);
   return {
     reports: {
       quarry: {
@@ -138,10 +152,73 @@ test("trace rejects changes to eligibility, targets, repetitions or Gold hash ev
     const trace = side.traces.quarry;
     const identity = { ...gold.identity };
     mutate(trace.calls, identity);
-    trace.summary = { ...summarizeGoldStages(trace.calls), qa_gold: identity };
+    trace.summary = goldStageSummary(trace.calls, identity);
     delete side.reports.quarry.gold_stages;
     unavailable((await build(side)).candidate);
   }
+});
+
+test("same-Gold traces belong to the exact responses, including early repetitions", async () => {
+  const side = fixture();
+  const report = side.reports.quarry;
+  const cached = report.gold_stages;
+  delete report.gold_stages;
+  report.rows.reverse();
+  assert.equal((await build(side)).candidate.error, undefined);
+
+  // Different response, identical Gold, targets, final repetition and coverage.
+  const other = structuredClone(side);
+  other.reports.quarry.rows[0].calls[0].raw_sha256 = "f".repeat(64);
+  const { baseline, candidate } = await build(other, side);
+  assert.equal(baseline.error, undefined);
+  unavailable(candidate);
+  other.reports.quarry.gold_stages = cached;
+  unavailable((await build(other)).candidate);
+  delete other.traces;
+  unavailable((await build(other)).candidate);
+  assert.match(goldStagesMarkdown(other.reports.quarry).join("\n"), /N\/A/);
+
+  const trace = side.traces.quarry;
+  const [first, second] = trace.calls;
+  [first.raw_sha256, second.raw_sha256] = [second.raw_sha256, first.raw_sha256];
+  unavailable((await build(side)).candidate);
+});
+
+test("unbound traces cannot be attached to a rescore without its original cache", async () => {
+  const side = fixture();
+  delete side.reports.quarry.gold_stages;
+  const trace = side.traces.quarry;
+  delete trace.summary.responses_sha256;
+  unavailable((await build(side)).candidate);
+  const legacy = fixture(true);
+  delete legacy.reports.quarry.gold_stages;
+  assert.match(
+    (await build(legacy)).candidate.error,
+    /Missing stage response hashes/,
+  );
+});
+
+test("a missing call can have a placeholder but cannot claim observed coverage", async () => {
+  const side = fixture();
+  const report = side.reports.quarry;
+  const trace = side.traces.quarry;
+  report.rows[0].calls.shift();
+  delete trace.calls[0].raw_sha256;
+  trace.summary = goldStageSummary(trace.calls, report.qa_gold);
+  delete report.gold_stages;
+  assert.equal((await build(side)).candidate.error, undefined);
+  const target = trace.calls[0].targets[0];
+  target.coverage.actual_top10 = true;
+  trace.summary = goldStageSummary(trace.calls, report.qa_gold);
+  unavailable((await build(side)).candidate);
+  target.coverage.actual_top10 = null;
+  target.ranks.selected = 1;
+  trace.summary = goldStageSummary(trace.calls, report.qa_gold);
+  unavailable((await build(side)).candidate);
+  target.ranks.selected = "unobserved";
+  trace.calls[0].state = "observed";
+  trace.summary = goldStageSummary(trace.calls, report.qa_gold);
+  unavailable((await build(side)).candidate);
 });
 
 test("cached pilot stage summaries require matching Gold without a sidecar", async () => {
