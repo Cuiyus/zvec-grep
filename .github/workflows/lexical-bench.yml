@@ -1,0 +1,171 @@
+name: FTS code filter comparisons
+on:
+  push:
+    branches: [dev/fts-lexical-508]
+    paths: ['.github/workflows/lexical-bench.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  CLI_REF: d1e5f7f30194625e21c4483395ef664bf29b7201
+  NATIVE_REF: d06d8cf68e1b897929d5be1ab83a201be1e7bc9a
+  NATIVE_RUN: '48934634446'
+  RETRIEVAL_EMBEDDING: local
+jobs:
+  package:
+    if: github.repository == 'Cuiyus/zvec-grep'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: lexical-cli
+          run-id: 48934463247
+          github-token: ${{ github.token }}
+          path: cli
+      - name: Verify the CLI and wait for the native unit tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node benchmarks/shared/rust-package-cache.mjs verify --directory cli --commit "$CLI_REF"
+          for attempt in {1..100}; do
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$NATIVE_RUN" --jq '.conclusion // .status')
+            case "$status" in
+              success) exit 0 ;;
+              queued|in_progress|waiting|pending) sleep 45 ;;
+              *) echo "Native build ended with $status"; exit 1 ;;
+            esac
+          done
+          exit 1
+      - uses: actions/download-artifact@v8
+        with:
+          name: lexical-native
+          run-id: ${{ env.NATIVE_RUN }}
+          github-token: ${{ github.token }}
+          path: sdk
+      - name: Stage a single verified runtime for all configurations
+        run: |
+          test "$(cat sdk/commit)" = "$NATIVE_REF"
+          (cd sdk && sha256sum -c SHA256SUMS)
+          tar xzf cli/candidate.tgz
+          cp sdk/libzvec_c_api.so package/lib/libzvec_c_api.so
+          chmod +x package/lib/libzvec_c_api.so
+          ldd package/bin/zg
+          lib=$(ldd package/bin/zg | awk '$1 == "libzvec_c_api.so" { print $3 }')
+          test "$(realpath "$lib")" = "$PWD/package/lib/libzvec_c_api.so"
+          package/bin/zg --version
+          node --input-type=module <<'JS'
+          import fs from "node:fs";
+          import {createHash} from "node:crypto";
+          const p = "package/checksums.json";
+          const manifest = JSON.parse(fs.readFileSync(p));
+          const key = "lib/libzvec_c_api.so";
+          const bytes = fs.readFileSync("package/" + key);
+          manifest.files[key] = {bytes:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex")};
+          fs.writeFileSync(p, JSON.stringify(manifest,null,2)+"\n");
+          JS
+          mkdir binary
+          tar czf binary/candidate.tgz package
+          cp sdk/commit binary/zvec-commit
+          echo "$CLI_REF" > binary/zg-commit
+          (cd binary && sha256sum candidate.tgz | tee SHA256SUMS)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lexical-package
+          path: binary/
+          if-no-files-found: error
+          retention-days: 14
+  retrieval:
+    name: ${{ matrix.suite }} / ${{ matrix.variant }}
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [sweqa, quarry, sweqa30, quarry30, aacr]
+        variant: [base, A, B, C, ABC]
+        include:
+          - {suite: beir, variant: base}
+          - {suite: beir, variant: ABC}
+          - {suite: duretrieval, variant: base}
+          - {suite: duretrieval, variant: ABC}
+    env:
+      SUITE: ${{ matrix.suite }}
+      ZG_LEXICAL_VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: lexical-package
+          path: binary
+      - uses: actions/setup-python@v6
+        if: matrix.suite == 'duretrieval' || matrix.suite == 'beir'
+        with:
+          python-version: "3.12"
+      - name: Install the pinned document reader
+        if: matrix.suite == 'duretrieval' || matrix.suite == 'beir'
+        run: python -m pip install --requirement "benchmarks/zg-retrieval/expansion/requirements-$SUITE.txt"
+      - name: Run Retrieval-only
+        run: |
+          (cd binary && sha256sum -c SHA256SUMS)
+          test "$(cat binary/zvec-commit)" = "$NATIVE_REF"
+          test "$(cat binary/zg-commit)" = "$CLI_REF"
+          dir=benchmarks/zg-retrieval
+          case "$SUITE" in
+            sweqa) command=("$dir/run.mjs" --corpus "$RUNNER_TEMP/corpus") ;;
+            sweqa30|quarry30) command=("$dir/lexical/run.mjs" --suite "$SUITE") ;;
+            *) command=("$dir/expansion/run.mjs" --suite "$SUITE") ;;
+          esac
+          node "${command[@]}" --output "$RUNNER_TEMP/results" \
+            --package "$PWD/binary/candidate.tgz" --candidate-commit "$CLI_REF" \
+            --model-cache "$RUNNER_TEMP/models" --gold-stages
+      - name: Summarize scores, coverage, latency and on-disk index size
+        run: |
+          node benchmarks/zg-retrieval/lexical/summary.mjs "$SUITE" "$ZG_LEXICAL_VARIANT" \
+            "$RUNNER_TEMP/results" "$RUNNER_TEMP/$SUITE-$ZG_LEXICAL_VARIANT.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: metrics-${{ matrix.suite }}-${{ matrix.variant }}
+          path: ${{ runner.temp }}/${{ matrix.suite }}-${{ matrix.variant }}.json
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: evidence-${{ matrix.suite }}-${{ matrix.variant }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/results/
+            !${{ runner.temp }}/results/consumer/**
+            !${{ runner.temp }}/results/corpus/**
+            !${{ runner.temp }}/results/source/**
+            !${{ runner.temp }}/results/**/runtime-home/**
+          if-no-files-found: warn
+          retention-days: 14
+  aggregate:
+    needs: retrieval
+    if: always() && github.repository == 'Cuiyus/zvec-grep'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: metrics-*
+          merge-multiple: true
+          path: metrics/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: all-scores
+          path: metrics/
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true
