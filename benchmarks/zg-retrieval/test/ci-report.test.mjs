@@ -721,6 +721,37 @@ test("required job failures fail the summary without changing valid measured val
   }
 });
 
+test("a shared preparation gate must bind both commits and succeed", async () => {
+  const candidateCommit = "a".repeat(40);
+  const harnessCommit = "b".repeat(40);
+  const jobResults = {
+    authorize: {
+      result: "success",
+      outputs: {
+        "candidate-commit": candidateCommit,
+        "harness-commit": harnessCommit,
+      },
+    },
+    sweqa: { result: "success" },
+  };
+  const options = {
+    zg: zgReport(),
+    candidateCommit,
+    harnessCommit,
+    jobResults,
+  };
+  assert.equal((await buildCiSummary(options)).status, "success");
+  for (const field of ["candidateCommit", "harnessCommit"]) {
+    const result = await buildCiSummary({
+      ...options,
+      [field]: "c".repeat(40),
+    });
+    assert.equal(result.status, "failed");
+  }
+  jobResults.authorize.result = "skipped";
+  assert.equal((await buildCiSummary(options)).status, "failed");
+});
+
 test("fractional results are stable across task ordering and do not mutate evidence", async () => {
   const ranks = [1, 3, 7, 10, null, 6, 9, 5, 2, 8];
   const report = zgReport({

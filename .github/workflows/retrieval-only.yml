@@ -11,6 +11,12 @@ on:
       candidate_repository:
         required: true
         type: string
+      validated_harness:
+        description: Harness SHA checked by the comparison workflow
+        type: string
+      prepared_commit:
+        description: Candidate SHA packaged by the comparison workflow
+        type: string
       embedding:
         default: local
         type: string
@@ -65,12 +71,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Standalone runs use the same checks and build as a paired comparison.
+  quality-contract:
+    if: ${{ !inputs.validated_harness && !inputs.prepared_commit }}
+    uses: ./.github/workflows/retrieval-contract.yml
+    with:
+      embedding: ${{ inputs.embedding }}
+
+  package-candidate:
+    if: ${{ !inputs.validated_harness && !inputs.prepared_commit }}
+    uses: ./.github/workflows/retrieval-package.yml
+    with:
+      candidate_repository: ${{ inputs.candidate_repository || (inputs.candidate_ref == 'main' && 'zvec-ai/zvec-grep' || github.repository) }}
+      candidate_ref: ${{ inputs.candidate_ref }}
+      artifact_prefix: ${{ inputs.artifact_prefix || 'retrieval' }}
+      embedding: ${{ inputs.embedding }}
+
   authorize:
-    name: Check benchmark access
+    name: Check access and bind the validated harness to the package
+    needs: [quality-contract, package-candidate]
+    if: >-
+      !cancelled() &&
+      ((needs.quality-contract.result == 'success' && needs.package-candidate.result == 'success') ||
+       (needs.quality-contract.result == 'skipped' && needs.package-candidate.result == 'skipped' &&
+        inputs.validated_harness != '' && inputs.prepared_commit != ''))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      harness-commit: ${{ steps.harness.outputs.commit }}
+      harness-commit: ${{ steps.bind.outputs.harness }}
+      candidate-commit: ${{ steps.bind.outputs.candidate }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -85,85 +114,27 @@ jobs:
         run: |
           test -n "$ZVEC_GREP_API_KEY" || { echo 'QWEN_EMBEDDING_API_KEY secret is missing'; exit 1; }
           test -n "$ZVEC_GREP_ENDPOINT" || { echo 'QWEN_EMBEDDING_ENDPOINT variable is missing'; exit 1; }
-      - name: Freeze the selected benchmark harness
-        id: harness
-        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-  quality-contract:
-    name: Validate retrieval contracts
-    needs: authorize
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.authorize.outputs.harness-commit }}
-          persist-credentials: false
-      - uses: ./.github/actions/retrieval-authorize
-        id: access
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: |
-            benchmarks/zg-retrieval/pdf/hr/requirements.txt
-            benchmarks/zg-retrieval/pdf/page-score-requirements.txt
-      - name: Install the pinned PDF preparation and scoring dependencies
+      - name: Verify both preparation outputs before running any suite
+        id: bind
+        env:
+          VALIDATED_HARNESS: ${{ inputs.validated_harness || needs.quality-contract.outputs.harness-commit }}
+          PREPARED_COMMIT: ${{ inputs.prepared_commit || needs.package-candidate.outputs.candidate-commit }}
+          EXPECTED_COMMIT: ${{ inputs.prepared_commit && inputs.candidate_ref || '' }}
         run: |
-          python -m pip install \
-            --requirement benchmarks/zg-retrieval/pdf/hr/requirements.txt \
-            --requirement benchmarks/zg-retrieval/pdf/page-score-requirements.txt
-      - name: Cache pinned upstream source records
-        uses: actions/cache@v5
-        with:
-          path: ${{ runner.temp }}/pdf-hr-source-cache
-          key: retrieval-pdf-hr-sources-v1-${{ hashFiles('benchmarks/zg-retrieval/pdf/hr/source.lock.json') }}
-      - name: Reconstruct and verify trusted PDF source records
-        run: |
-          python benchmarks/zg-retrieval/pdf/hr/prepare.py \
-            --sources-only \
-            --cache "$RUNNER_TEMP/pdf-hr-source-cache"
-      - name: Test retrieval metrics, replay protocols and upstream nDCG oracle
-        run: node --test benchmarks/zg-retrieval/test/*.test.mjs
-      - name: Test PDF preparation and the real CPU scoring backend
-        run: |
-          python -m unittest discover -s benchmarks/zg-retrieval/pdf/hr -p 'test_*.py'
-          python -m unittest discover -s benchmarks/zg-retrieval/test -p 'test_pdf*.py'
-
-  package-candidate:
-    name: build Rust retrieval candidate
-    needs: [authorize, quality-contract]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    outputs:
-      candidate-commit: ${{ steps.rust-candidate.outputs.commit }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.authorize.outputs.harness-commit }}
-          persist-credentials: false
-      - uses: ./.github/actions/retrieval-authorize
-        id: access
-      - name: Build and verify the selected Rust package
-        id: rust-candidate
-        uses: ./.github/actions/rust-candidate-package
-        with:
-          candidate_repository: ${{ inputs.candidate_repository || (inputs.candidate_ref == 'main' && 'zvec-ai/zvec-grep' || github.repository) }}
-          candidate_ref: ${{ inputs.candidate_ref }}
-          cache_namespace: retrieval-rust
-      - uses: actions/upload-artifact@v7
-        with:
-          name: package-${{ inputs.artifact_prefix || 'retrieval' }}-candidate
-          path: ${{ runner.temp }}/rust-package-cache/
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
+          test "$VALIDATED_HARNESS" = "$(git rev-parse HEAD)"
+          [[ "$PREPARED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [ -n "$EXPECTED_COMMIT" ]; then
+            test "$PREPARED_COMMIT" = "$EXPECTED_COMMIT"
+          fi
+          echo "harness=$VALIDATED_HARNESS" >> "$GITHUB_OUTPUT"
+          echo "candidate=$PREPARED_COMMIT" >> "$GITHUB_OUTPUT"
 
   sweqa:
     name: SWE-QA20 (20 questions)
     env:
       RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
-    needs: [authorize, package-candidate]
+    needs: authorize
+    if: ${{ !cancelled() && needs.authorize.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -181,7 +152,7 @@ jobs:
         run: |
           node benchmarks/shared/rust-package-cache.mjs verify \
             --directory "$RUNNER_TEMP/package" \
-            --commit "${{ needs.package-candidate.outputs.candidate-commit }}"
+            --commit "${{ needs.authorize.outputs.candidate-commit }}"
       - name: Cache the code model
         if: inputs.embedding == 'local'
         uses: actions/cache@v5
@@ -198,7 +169,7 @@ jobs:
             --output "$RUNNER_TEMP/sweqa" \
             --corpus "$RUNNER_TEMP/corpus" \
             --model-cache "$RUNNER_TEMP/model-cache" \
-            --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
+            --candidate-commit "${{ needs.authorize.outputs.candidate-commit }}" \
             ${{ inputs.gold_stages && '--gold-stages' || '' }}
       - name: Build the SWE-QA20 conclusion report
         if: ${{ always() && steps.access.outcome == 'success' }}
@@ -244,7 +215,8 @@ jobs:
     name: BEIR / four datasets (20 queries)
     env:
       RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
-    needs: [authorize, package-candidate]
+    needs: authorize
+    if: ${{ !cancelled() && needs.authorize.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -262,7 +234,7 @@ jobs:
         run: |
           node benchmarks/shared/rust-package-cache.mjs verify \
             --directory "$RUNNER_TEMP/package" \
-            --commit "${{ needs.package-candidate.outputs.candidate-commit }}"
+            --commit "${{ needs.authorize.outputs.candidate-commit }}"
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -286,7 +258,7 @@ jobs:
             --package "$RUNNER_TEMP/package/candidate.tgz" \
             --output "$RUNNER_TEMP/beir" \
             --model-cache "$RUNNER_TEMP/beir-model-cache" \
-            --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
+            --candidate-commit "${{ needs.authorize.outputs.candidate-commit }}" \
             ${{ inputs.gold_stages && '--gold-stages' || '' }}
       - name: Publish BEIR results for this job
         if: ${{ always() && steps.access.outcome == 'success' }}
@@ -322,7 +294,8 @@ jobs:
     name: DuRetrieval / Chinese web search (10 queries)
     env:
       RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
-    needs: [authorize, package-candidate]
+    needs: authorize
+    if: ${{ !cancelled() && needs.authorize.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -340,7 +313,7 @@ jobs:
         run: |
           node benchmarks/shared/rust-package-cache.mjs verify \
             --directory "$RUNNER_TEMP/package" \
-            --commit "${{ needs.package-candidate.outputs.candidate-commit }}"
+            --commit "${{ needs.authorize.outputs.candidate-commit }}"
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -364,7 +337,7 @@ jobs:
             --package "$RUNNER_TEMP/package/candidate.tgz" \
             --output "$RUNNER_TEMP/duretrieval" \
             --model-cache "$RUNNER_TEMP/duretrieval-model-cache" \
-            --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
+            --candidate-commit "${{ needs.authorize.outputs.candidate-commit }}" \
             ${{ inputs.gold_stages && '--gold-stages' || '' }}
       - name: Publish DuRetrieval results for this job
         if: ${{ always() && steps.access.outcome == 'success' }}
@@ -400,7 +373,8 @@ jobs:
     name: Quarry / eight languages (20 queries)
     env:
       RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
-    needs: [authorize, package-candidate]
+    needs: authorize
+    if: ${{ !cancelled() && needs.authorize.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -418,7 +392,7 @@ jobs:
         run: |
           node benchmarks/shared/rust-package-cache.mjs verify \
             --directory "$RUNNER_TEMP/package" \
-            --commit "${{ needs.package-candidate.outputs.candidate-commit }}"
+            --commit "${{ needs.authorize.outputs.candidate-commit }}"
       - name: Cache the code model
         if: inputs.embedding == 'local'
         uses: actions/cache@v5
@@ -435,7 +409,7 @@ jobs:
             --package "$RUNNER_TEMP/package/candidate.tgz" \
             --output "$RUNNER_TEMP/quarry" \
             --model-cache "$RUNNER_TEMP/quarry-model-cache" \
-            --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
+            --candidate-commit "${{ needs.authorize.outputs.candidate-commit }}" \
             ${{ inputs.gold_stages && '--gold-stages' || '' }}
       - name: Publish Quarry results for this job
         if: ${{ always() && steps.access.outcome == 'success' }}
@@ -475,7 +449,8 @@ jobs:
         shard: [elasticsearch, other]
     env:
       RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
-    needs: [authorize, package-candidate]
+    needs: authorize
+    if: ${{ !cancelled() && needs.authorize.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -493,7 +468,7 @@ jobs:
         run: |
           node benchmarks/shared/rust-package-cache.mjs verify \
             --directory "$RUNNER_TEMP/package" \
-            --commit "${{ needs.package-candidate.outputs.candidate-commit }}"
+            --commit "${{ needs.authorize.outputs.candidate-commit }}"
       - name: Cache the code model
         if: inputs.embedding == 'local'
         uses: actions/cache@v5
@@ -511,7 +486,7 @@ jobs:
             --package "$RUNNER_TEMP/package/candidate.tgz" \
             --output "$RUNNER_TEMP/aacr" \
             --model-cache "$RUNNER_TEMP/aacr-model-cache" \
-            --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
+            --candidate-commit "${{ needs.authorize.outputs.candidate-commit }}" \
             ${{ inputs.gold_stages && '--gold-stages' || '' }}
       - name: Preserve AACR shard inputs and evidence
         if: ${{ always() && steps.access.outcome == 'success' }}
@@ -528,8 +503,8 @@ jobs:
 
   aacr:
     name: AACR / search traces (seven enabled queries)
-    needs: [authorize, package-candidate, aacr-shard]
-    if: ${{ !cancelled() && needs.aacr-shard.result != 'skipped' }}
+    needs: [authorize, aacr-shard]
+    if: ${{ !cancelled() && needs.authorize.result == 'success' && needs.aacr-shard.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -556,7 +531,7 @@ jobs:
           node benchmarks/zg-retrieval/expansion/merge-aacr.mjs \
             --input "$RUNNER_TEMP/aacr-input" \
             --output "$RUNNER_TEMP/aacr" \
-            --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
+            --candidate-commit "${{ needs.authorize.outputs.candidate-commit }}" \
             ${{ inputs.gold_stages && '--gold-stages' || '' }}
           test "${{ needs.aacr-shard.result }}" = success
       - name: Publish AACR results for this job
@@ -604,7 +579,8 @@ jobs:
     name: PDF / HR (${{ inputs.pdf_profile }})
     env:
       RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
-    needs: [authorize, package-candidate]
+    needs: authorize
+    if: ${{ !cancelled() && needs.authorize.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -622,7 +598,7 @@ jobs:
         run: |
           node benchmarks/shared/rust-package-cache.mjs verify \
             --directory "$RUNNER_TEMP/package" \
-            --commit "${{ needs.package-candidate.outputs.candidate-commit }}"
+            --commit "${{ needs.authorize.outputs.candidate-commit }}"
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -664,7 +640,7 @@ jobs:
             --profile "$RETRIEVAL_PDF_PROFILE" \
             --output "$RUNNER_TEMP/pdf" \
             --model-cache "$RUNNER_TEMP/pdf-model-cache" \
-            --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
+            --candidate-commit "${{ needs.authorize.outputs.candidate-commit }}" \
             ${{ inputs.gold_stages && '--gold-stages' || '' }}
       - name: Publish PDF results for this job
         if: ${{ always() && steps.access.outcome == 'success' }}
@@ -705,18 +681,7 @@ jobs:
     env:
       RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
     if: ${{ always() && needs.authorize.result == 'success' }}
-    needs:
-      [
-        authorize,
-        quality-contract,
-        package-candidate,
-        sweqa,
-        beir,
-        duretrieval,
-        quarry,
-        aacr,
-        pdf,
-      ]
+    needs: [authorize, sweqa, beir, duretrieval, quarry, aacr, pdf]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -777,7 +742,7 @@ jobs:
           RETRIEVAL_JOB_RESULTS: ${{ toJSON(needs) }}
           RETRIEVAL_HARNESS_COMMIT: ${{ needs.authorize.outputs.harness-commit }}
           RETRIEVAL_CANDIDATE_REF: ${{ inputs.candidate_ref }}
-          RETRIEVAL_CANDIDATE_COMMIT: ${{ needs.package-candidate.outputs.candidate-commit }}
+          RETRIEVAL_CANDIDATE_COMMIT: ${{ needs.authorize.outputs.candidate-commit }}
         run: |
           node benchmarks/zg-retrieval/expansion/combined.mjs \
             --zg "$RUNNER_TEMP/results-input/zg/report.json" \

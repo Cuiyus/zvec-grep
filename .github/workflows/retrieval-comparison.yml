@@ -23,9 +23,29 @@ permissions:
   contents: read
 
 jobs:
+  quality-contract:
+    uses: ./.github/workflows/retrieval-contract.yml
+
+  build-base:
+    uses: ./.github/workflows/retrieval-package.yml
+    with:
+      candidate_ref: ${{ inputs.baseline_ref }}
+      candidate_repository: ${{ inputs.baseline_repository }}
+      artifact_prefix: retrieval-base
+
+  build-head:
+    uses: ./.github/workflows/retrieval-package.yml
+    with:
+      candidate_ref: ${{ inputs.candidate_ref }}
+      candidate_repository: ${{ inputs.candidate_repository }}
+      artifact_prefix: retrieval-head
+
   baseline:
+    needs: [quality-contract, build-base]
     uses: ./.github/workflows/retrieval-only.yml
     with:
+      validated_harness: ${{ needs.quality-contract.outputs.harness-commit }}
+      prepared_commit: ${{ needs.build-base.outputs.candidate-commit }}
       candidate_ref: ${{ inputs.baseline_ref }}
       candidate_repository: ${{ inputs.baseline_repository }}
       embedding: local
@@ -34,8 +54,11 @@ jobs:
       pdf_profile: ${{ inputs.pdf_profile }}
 
   candidate:
+    needs: [quality-contract, build-head]
     uses: ./.github/workflows/retrieval-only.yml
     with:
+      validated_harness: ${{ needs.quality-contract.outputs.harness-commit }}
+      prepared_commit: ${{ needs.build-head.outputs.candidate-commit }}
       candidate_ref: ${{ inputs.candidate_ref }}
       candidate_repository: ${{ inputs.candidate_repository }}
       embedding: local
