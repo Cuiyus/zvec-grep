@@ -83,7 +83,7 @@ The frozen small selection uses annotation metadata, not retrieval scores. Both 
 | Code/text File/Entity Hit@1/5/10, Recall@1/5/10, MRR@10, nDCG@10 | Average five calls within each question, then give scored questions equal weight. PR SWE-QA20 rows use QA diagnostic labels; legacy File scores stay separate. |
 | PDF File MRR@10; Page Recall@10, MRR@10, nDCG@10, Recall@100, MRR@100 | Give every selected query's single call equal weight within each mode (50 small / 318 full). File ranks retain native entity positions; page ranks are independent, distinct-page positions. Original positive grades define relevance; nDCG uses the original linear grades. Page MRR@100 averages reciprocal ranks across queries using the first 100 exported pages; Page MRR@10 uses the first ten. |
 | Stable Top 10 | Code/text: the five ordered public result locations match exactly. PDF: N/A; one call does not measure repeat stability. |
-| Mean output (KiB) | Public MCP text or PDF CLI stdout UTF-8 bytes / 1024. Use successful fifth calls for code/text and the sole successful call per query/mode for PDF. |
+| Mean output (KiB) | Public MCP text or PDF CLI stdout UTF-8 bytes / 1024. Use successful fifth calls for code/text and the sole successful call per query/mode for PDF. Output size is reported separately and does not affect scores. |
 | Avg / P50 RT (ms) | All successful search calls, excluding indexing. Fixed mode order and shared caches prevent interpreting this as a controlled speed comparison. |
 | Indexed Entities / Fragments | Sum each independently built index once, without multiplying by modes or repetitions. Missing counts remain N/A. |
 
@@ -94,7 +94,6 @@ Frozen SWE-QA20 inputs are [the source lock](data/source.lock.json), [queries](d
 ### Reading the reviewed scores
 
 - [Pilot schema 4](expansion/README.md#gold-and-scoring) requires exact relative paths. Quarry and DuRetrieval also retain the published-label results. Quarry runs 20 queries and uses 18 for reviewed quality means. The original queries remain unchanged.
-- **Reading budget v1** shows full Entity Recall@10 beside coverage within the first 32 and 64 KiB of the same code/text response. Each prefix includes UTF-8 headers, metadata and separators. Only complete source lines count. Ranks stay fixed. A question contributes to a metric only when all five calls can be scored. The counts beside each score can differ. Missing evidence stays N/A. Use the stage trace below to distinguish an index gap from a ranking miss.
 - **Evidence roles v1** reports direct and supporting Recall@10 separately for [six reviewed queries](metrics/evidence-roles.mjs). An implementation or passage can substitute for another member of its group. Each group gets one vote per call. The result is averaged over five calls. Only these per-question diagnostics use the groups. The original Entity scores remain available. These roles are AI judgments pending owner review.
 - **PDF review v1** keeps official page scores and adds Page Recall@10 excluding #201 and #206 (48 small or 316 full). The cited pages give total hours and an employment share for #201, and counts for #206. The questions ask about part-time hours growth and a mobility rate respectively. Other queries have not all undergone semantic review.
 

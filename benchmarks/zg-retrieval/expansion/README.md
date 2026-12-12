@@ -185,11 +185,10 @@ across results; separate spans in an evidence group can. See the
 [matching rules](../../docs/benchmark-gold-authoring-and-matching.md) for
 ranking, aggregation and missing evidence.
 
-Pilot report schema 4 uses scoring version 3. It saves per-call source
-coordinates, output bytes and the last readable line per rank for each
-[reading budget](../README.md#reading-the-reviewed-scores). Scoring retains
-the complete evidence groups introduced in version 2. Single-run validation
+Pilot report schema 4 uses scoring version 3. It saves source coordinates
+and output bytes for each successful call. Scoring retains the complete
+evidence groups introduced in version 2. Single-run validation
 still accepts schema 2 and 3 with their original rules. For paired comparisons,
 rescore both sides from saved full responses and pinned source or rerun both.
 Record which method produced the scores. An old ranking alone cannot establish
-the visible lines or the byte coordinates for newly added evidence.
+the byte coordinates for newly added evidence.
