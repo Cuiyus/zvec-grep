@@ -11,22 +11,42 @@ env:
   NATIVE_REF: d06d8cf68e1b897929d5be1ab83a201be1e7bc9a
   NATIVE_RUN: '48934634446'
   RETRIEVAL_EMBEDDING: local
+  # Empty for the initial comparison. For pairwise ablations use its exact tarball.
+  PAIRS_WITH: '48935249128'
 jobs:
   package:
     if: github.repository == 'Cuiyus/zvec-grep'
     runs-on: ubuntu-24.04
     timeout-minutes: 95
+    outputs:
+      matrix: ${{ steps.arms.outputs.matrix }}
     steps:
+      - name: Select the initial or pairwise comparisons
+        id: arms
+        run: |
+          node --input-type=module <<'JS' >> "$GITHUB_OUTPUT"
+          const pairs = Boolean(process.env.PAIRS_WITH);
+          const matrix = {
+            suite: ["sweqa", "quarry", "sweqa30", "quarry30", "aacr"],
+            variant: pairs ? ["AB", "AC", "BC"] : ["base", "A", "B", "C", "ABC"],
+          };
+          if (!pairs) matrix.include = ["beir", "duretrieval"].flatMap(suite =>
+            ["base", "ABC"].map(variant => ({suite, variant})));
+          console.log("matrix=" + JSON.stringify(matrix));
+          JS
       - uses: actions/checkout@v6
+        if: env.PAIRS_WITH == ''
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v8
+        if: env.PAIRS_WITH == ''
         with:
           name: lexical-cli
           run-id: 48934463247
           github-token: ${{ github.token }}
           path: cli
       - name: Verify the CLI and wait for the native unit tests
+        if: env.PAIRS_WITH == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -41,12 +61,14 @@ jobs:
           done
           exit 1
       - uses: actions/download-artifact@v8
+        if: env.PAIRS_WITH == ''
         with:
           name: lexical-native
           run-id: ${{ env.NATIVE_RUN }}
           github-token: ${{ github.token }}
           path: sdk
       - name: Stage a single verified runtime for all configurations
+        if: env.PAIRS_WITH == ''
         run: |
           test "$(cat sdk/commit)" = "$NATIVE_REF"
           (cd sdk && sha256sum -c SHA256SUMS)
@@ -73,6 +95,7 @@ jobs:
           echo "$CLI_REF" > binary/zg-commit
           (cd binary && sha256sum candidate.tgz | tee SHA256SUMS)
       - uses: actions/upload-artifact@v7
+        if: env.PAIRS_WITH == ''
         with:
           name: lexical-package
           path: binary/
@@ -85,14 +108,7 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      matrix:
-        suite: [sweqa, quarry, sweqa30, quarry30, aacr]
-        variant: [base, A, B, C, ABC]
-        include:
-          - {suite: beir, variant: base}
-          - {suite: beir, variant: ABC}
-          - {suite: duretrieval, variant: base}
-          - {suite: duretrieval, variant: ABC}
+      matrix: ${{ fromJSON(needs.package.outputs.matrix) }}
     env:
       SUITE: ${{ matrix.suite }}
       ZG_LEXICAL_VARIANT: ${{ matrix.variant }}
@@ -106,6 +122,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: lexical-package
+          run-id: ${{ env.PAIRS_WITH || github.run_id }}
+          github-token: ${{ github.token }}
           path: binary
       - uses: actions/setup-python@v6
         if: matrix.suite == 'duretrieval' || matrix.suite == 'beir'
