@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mkdir, readFile, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,9 +20,18 @@ export async function loadPilot(
     reviewedGoldId,
   } = {},
 ) {
+  const pilot = loadPilotData(name, reviewedGoldId);
+  return {
+    ...pilot,
+    model: embeddingModel(pilot.lock.model, embedding),
+    modes: MODES,
+  };
+}
+
+function loadPilotData(name, reviewedGoldId) {
   assert.ok(Object.hasOwn(PILOT_SUITES, name), `unknown pilot: ${name}`);
   const config = PILOT_SUITES[name];
-  const lockBytes = await readFile(join(data, config.lockFile));
+  const lockBytes = readFileSync(join(data, config.lockFile));
   const lock = JSON.parse(lockBytes);
   assert.equal(lock.schema_version, 1);
   assert.equal(lock.suite, config.suite);
@@ -66,24 +76,37 @@ export async function loadPilot(
     name,
     config,
     lock,
-    gold: await loadPilotGold(name, lock, lockBytes, reviewedGoldId),
-    model: embeddingModel(lock.model, embedding),
-    modes: MODES,
+    gold: loadPilotGold(name, lock, lockBytes, reviewedGoldId),
   };
 }
 
-export function targetsForTask(pilot, task) {
-  return pilot.gold.tasks[task.id].files.map(({ path }) => ({ path }));
+// The comparison and trusted publisher use the same pinned order and Gold as the scorer.
+const disputes = new Map();
+export function pilotDisputes(name, goldId) {
+  if (!goldId || !PILOT_SUITES[name]?.baseGoldVersion) return;
+  const key = `${name}/${goldId}`;
+  if (!disputes.has(key)) {
+    const { lock, gold } = loadPilotData(name, goldId);
+    if (gold.identity.id !== goldId) return;
+    const excluded = lock.tasks.flatMap(({ id }, index) =>
+      gold.tasks[id].dispute ? [index + 1] : [],
+    );
+    disputes.set(key, {
+      excluded,
+      eligible: lock.tasks.length - excluded.length,
+    });
+  }
+  return disputes.get(key);
 }
 
-export function originalTargetsForTask(pilot, task) {
-  if (pilot.config.targetKind === "qrels")
-    return task.qrels.map((row) => ({ path: `docs/${row.document_id}.md` }));
-  if (pilot.config.targetKind === "positive_units")
-    return [...new Set(task.positive_units.map((unit) => unit.path))].map(
-      (path) => ({ path }),
-    );
-  assert.fail(`unknown target kind: ${pilot.config.targetKind}`);
+const fileTargets = (entry) => entry.files.map(({ path }) => ({ path }));
+
+export function targetsForTask({ gold }, task) {
+  return fileTargets(gold.tasks[task.id]);
+}
+
+export function originalTargetsForTask({ gold }, task) {
+  return fileTargets((gold.originalTasks ?? gold.tasks)[task.id]);
 }
 
 async function download(url, destination, expectedHash) {

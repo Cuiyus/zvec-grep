@@ -24,7 +24,7 @@ async function fixture(name, reviewedGoldId) {
     modes.map((mode) => {
       const targets = targetsForTask(pilot, task);
       const entry = gold.tasks[task.id];
-      // Only disputed questions have a File hit at rank one.
+      // Only disputed questions have an exact-path hit at rank one.
       const items = entry.dispute
         ? [
             {
@@ -36,12 +36,13 @@ async function fixture(name, reviewedGoldId) {
           ]
         : [];
       if (name === "quarry" && task === lock.tasks[0] && mode === "hybrid") {
-        // A rank-two result with unknown bytes affects Recall@10, not Hit@1.
+        // A basename only hits the legacy File scorer. Unverified bytes at
+        // rank two leave Entity Recall@10 unknown while Hit@1 is known.
         const { path, start_line, end_line } = entry.targets[0];
         items.push(
           {
             rank: 1,
-            path: "other.go",
+            path: path.split("/").at(-1),
             range: { kind: "file" },
             matched_by: null,
           },
@@ -132,16 +133,25 @@ test("Quarry runs all 20 questions and excludes disputes only in reviewed means"
       row.mode === "hybrid" ? 17 : 18,
     );
     assert.equal(row.metrics.file_hit_at_1, 0);
-    assert.equal(row.original.metrics.file_hit_at_1, 0.1);
+    assert.equal(
+      row.original.metrics.file_hit_at_1,
+      row.mode === "hybrid" ? 0.15 : 0.1,
+    );
     assert.equal(row.original.qa_retrieval.planned_tasks, 20);
   }
   const markdown = markdownPilotReport(report);
   assert.match(markdown, /quarry20-entity-v3/);
   assert.match(markdown, /Disputed \(excluded\)/);
+  // The only C query was completed but excluded from quality metrics.
+  assert.ok(
+    markdown.includes(
+      "| C | zg-hybrid | 1/1 | 1/1 | N/A | N/A | N/A | N/A | N/A | 100.00 |",
+    ),
+  );
   assert.doesNotMatch(markdown, /Queries scored/);
   assert.match(
     markdown,
-    /zg-hybrid \| Published \| 10\.00% \| 0\.00% \| 0\.00% \|/,
+    /zg-hybrid \| Published \| 15\.00% \| 0\.00% \| 0\.00% \|/,
   );
   assert.match(
     markdown,

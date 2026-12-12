@@ -5,11 +5,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { objectHash } from "../core/io.mjs";
 import { loadPilot } from "../expansion/datasets.mjs";
-import { pilotQaTargets } from "../expansion/gold.mjs";
-import {
-  scoreGoldStages,
-  summarizeGoldStages,
-} from "../metrics/gold-stages.mjs";
+import { pilotStageCalls } from "../expansion/run.mjs";
+import { summarizeGoldStages } from "../metrics/gold-stages.mjs";
 import {
   goldStageSummary,
   goldStagesMarkdown,
@@ -20,52 +17,34 @@ import { buildTraceData } from "../reports/trace-data.mjs";
 const { gold, lock, modes } = await loadPilot("quarry");
 
 function fixture(legacy = false) {
-  const qa_gold = legacy ? gold.originalIdentity : gold.identity;
-  const rows = [],
-    calls = [];
-  for (const { id, query } of lock.tasks) {
-    const entry = (legacy ? gold.originalTasks : gold.tasks)[id];
-    const pair = pilotQaTargets(entry);
-    for (const mode of modes) {
-      const row = {
+  const tasks = legacy ? gold.originalTasks : gold.tasks;
+  const report = {
+    schema_version: legacy ? 3 : 4,
+    qa_gold: legacy ? gold.originalIdentity : gold.identity,
+    gold_stage_source_offsets: {},
+    rows: lock.tasks.flatMap(({ id, query }) =>
+      modes.map((mode) => ({
         task_id: id,
         mode,
         query,
-        dispute: entry.dispute,
-        calls: [],
-      };
-      rows.push(row);
-      for (let repetition = 1; repetition <= 5; repetition++) {
-        const raw_sha256 = objectHash([id, mode, repetition]);
-        row.calls.push({ repetition, raw_sha256 });
-        calls.push(
-          scoreGoldStages({
-            capture: null,
-            rawSha256: legacy ? undefined : raw_sha256,
-            items: [],
-            taskId: id,
-            pair,
-            mode,
-            repetition,
-            qualification: entry.dispute ? "unavailable" : "diagnostic",
-          }),
-        );
-      }
-    }
-  }
-  const summary = legacy
+        dispute: tasks[id].dispute,
+        group_integrity: "verified",
+        calls: [1, 2, 3, 4, 5].map((repetition) => ({
+          repetition,
+          status: "success",
+          raw_sha256: objectHash([id, mode, repetition]),
+        })),
+      })),
+    ),
+  };
+  const calls = pilotStageCalls(report, tasks, new Map());
+  if (legacy) for (const call of calls) delete call.raw_sha256;
+  report.gold_stages = legacy
     ? summarizeGoldStages(calls)
-    : goldStageSummary(calls, qa_gold);
+    : goldStageSummary(calls, report.qa_gold);
   return {
-    reports: {
-      quarry: {
-        schema_version: legacy ? 3 : 4,
-        qa_gold,
-        rows,
-        gold_stages: summary,
-      },
-    },
-    traces: { quarry: { summary, calls } },
+    reports: { quarry: report },
+    traces: { quarry: { summary: report.gold_stages, calls } },
   };
 }
 
@@ -103,6 +82,10 @@ test("stage evidence is bound to the Gold used for scoring each side", async (t)
     await readFile(join(directory, "gold-stages.json")),
   );
   assert.deepEqual(current.traces.quarry.summary.qa_gold, report.qa_gold);
+  assert.equal(
+    current.traces.quarry.calls[0].raw_sha256,
+    report.rows[0].calls[0].raw_sha256,
+  );
   const older = fixture(true);
   const { baseline, candidate } = await build(current, older);
   for (const [side, calls, count] of [
@@ -203,7 +186,7 @@ test("a missing call can have a placeholder but cannot claim observed coverage",
   const report = side.reports.quarry;
   const trace = side.traces.quarry;
   report.rows[0].calls.shift();
-  delete trace.calls[0].raw_sha256;
+  trace.calls = pilotStageCalls(report, gold.tasks, new Map());
   trace.summary = goldStageSummary(trace.calls, report.qa_gold);
   delete report.gold_stages;
   assert.equal((await build(side)).candidate.error, undefined);

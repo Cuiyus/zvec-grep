@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -168,8 +169,8 @@ export function validatePilotGold(gold, lock, lockBytes, revisedSources) {
 
 const nameIsScifact = (id) => id.startsWith("scifact/");
 
-export async function loadPilotGold(name, lock, lockBytes, reviewedGoldId) {
-  const bytes = await readFile(join(goldDirectory, `${name}.json`));
+export function loadPilotGold(name, lock, lockBytes, reviewedGoldId) {
+  const bytes = readFileSync(join(goldDirectory, `${name}.json`));
   const gold = JSON.parse(bytes);
   validatePilotGold(gold, lock, lockBytes);
   const base = {
@@ -189,7 +190,7 @@ export async function loadPilotGold(name, lock, lockBytes, reviewedGoldId) {
     version <= config.goldVersion;
     version++
   ) {
-    const patchBytes = await readFile(
+    const patchBytes = readFileSync(
       join(goldDirectory, `corrections-${name}-v${version}.json`),
     );
     const { tasks, revisedSources } = applyCorrections(

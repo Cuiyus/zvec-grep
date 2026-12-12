@@ -19,7 +19,10 @@ import {
 import { QA_SCORING } from "../../benchmarks/zg-retrieval/core/suite.mjs";
 import { validateIndexCounts } from "../../benchmarks/zg-retrieval/core/index-counts.mjs";
 import { validateIndexSettings } from "../../benchmarks/zg-retrieval/core/index-settings.mjs";
-import { pilotCorpusIds } from "../../benchmarks/zg-retrieval/expansion/datasets.mjs";
+import {
+  pilotCorpusIds,
+  pilotDisputes,
+} from "../../benchmarks/zg-retrieval/expansion/datasets.mjs";
 import {
   PILOT_FILE_RECALL_METRICS,
   PILOT_NAMES,
@@ -383,6 +386,7 @@ export function validateComparison(
     }
   }
   for (const suite of suites) {
+    const disputes = pilotDisputes(suite, pilotQaGold[suite]?.id);
     for (const mode of ["hybrid", "fts", "vector"]) {
       const matches = report.rows.filter(
         (row) => row?.suite === suite && row.mode === mode,
@@ -465,12 +469,12 @@ export function validateComparison(
         const planned =
           suite === "aacr" ? aacrSemanticTasks : PILOT_SUITES[suite].taskCount;
         assert.ok(diagnostic, "Missing pilot Entity diagnostic");
-        if (suite === "quarry")
+        if (disputes?.excluded.length)
           for (const side of ["baseline", "candidate"])
             assert.equal(
               diagnostic[side]?.eligible_tasks,
-              18,
-              "Reviewed Quarry scores require 18 undisputed questions",
+              disputes.eligible,
+              `Reviewed ${PILOT_SUITES[suite].report.comparison} scores require ${disputes.eligible} undisputed questions`,
             );
         if (suite === "aacr")
           assert.ok(

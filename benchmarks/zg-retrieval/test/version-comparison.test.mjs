@@ -259,6 +259,25 @@ test("all suites and modes retain exact deltas and render compact baseline-to-ca
   );
 });
 
+test("comparison shows the disputes inherited by each Quarry revision", () => {
+  const comparison = compareCombinedResults(
+    result(baseSha),
+    result(headSha),
+    metadata,
+  );
+  const render = (id) =>
+    markdownVersionComparison({
+      ...comparison,
+      pilot_qa_gold: { quarry: { id } },
+    });
+  assert.doesNotMatch(render("quarry20-entity-v1"), /disputed queries/);
+  for (const version of [2, 3])
+    assert.match(
+      render(`quarry20-entity-v${version}`),
+      /20 queries run\. 18 are eligible .*disputed queries #5, #19\./,
+    );
+});
+
 test("a Q09 regression is visible independently of semantic scores", () => {
   const before = result(baseSha);
   const after = result(headSha);

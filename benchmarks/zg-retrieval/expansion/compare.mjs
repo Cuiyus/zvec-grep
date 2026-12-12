@@ -13,6 +13,7 @@ import { getPdfProfile } from "../pdf/hr/profiles.mjs";
 import { indexSettingsComparisonMarkdown } from "../reports/index-settings.mjs";
 import { QA_SCORING } from "../core/suite.mjs";
 import { buildCombined } from "./combined.mjs";
+import { pilotDisputes } from "./datasets.mjs";
 import {
   PILOT_FILE_RECALL_METRICS,
   PILOT_NAMES,
@@ -487,16 +488,14 @@ export function markdownVersionComparison(result, { traceUrl } = {}) {
       const pilotQa = result.rows.some(
         (row) => row.suite === suite && row.entity_diagnostic,
       );
+      const disputes = pilotDisputes(suite, result.pilot_qa_gold?.[suite]?.id);
       lines.push(
         "",
         `### ${title}`,
         "",
-        ...(suite === "quarry" &&
-        ["quarry20-entity-v2", "quarry20-entity-v3"].includes(
-          result.pilot_qa_gold?.quarry?.id,
-        )
+        ...(disputes?.excluded.length
           ? [
-              "20 queries run. File and Entity means exclude #5 and #19 because the pinned code does not establish their premises (18/20).",
+              `${PILOT_SUITES[suite].taskCount} queries run. ${disputes.eligible} are eligible for File and Entity means after excluding disputed queries ${disputes.excluded.map((n) => `#${n}`).join(", ")}.`,
               "",
             ]
           : []),
