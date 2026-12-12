@@ -10,7 +10,9 @@ on:
       - "rust/Cargo.lock"
       - "rust/rust-toolchain.toml"
       - "rust/.cargo/config.toml"
-  # Allow replenishing an evicted cache without changing a manifest.
+  # Runner toolchain updates change the restore key even with a pinned Rust.
+  schedule:
+    - cron: "37 21 * * *"
   workflow_dispatch:
 
 permissions:
@@ -29,13 +31,14 @@ jobs:
       - name: Install the pinned Rust toolchain
         working-directory: candidate/rust
         run: rustup show active-toolchain
-      # Match the release build in rust-candidate-package. rust-cache drops
-      # workspace crates and the executable before publishing the dependencies.
-      - name: Cache retrieval CPU release dependencies
+      # rust-cache hashes member manifests but skips the virtual workspace root.
+      # A lookup-only miss still saves the new dependencies after a successful build.
+      - name: Check for cached retrieval CPU release dependencies
         id: deps
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
         with:
-          shared-key: retrieval-cpu-release-v1
+          lookup-only: true
+          shared-key: retrieval-cpu-release-v1-${{ hashFiles('candidate/rust/Cargo.toml') }}
           workspaces: candidate/rust -> target/cpu
           cache-bin: false
           cache-workspace-crates: false

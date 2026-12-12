@@ -35,7 +35,6 @@ test("only main warms dependencies and only retrieval restores on a package miss
   assert.match(warm, /push:\s+branches: \[main\]\s+paths:/);
   assert.doesNotMatch(warm, /pull_request|workflow_call|inputs\./);
   assert.match(warm, /warm:\s+if: github\.ref == 'refs\/heads\/main'/);
-  assert.match(warm, /if: steps\.deps\.outputs\.cache-hit != 'true'/);
   const restore = cacheStep(action);
   assert.ok(
     restore.includes(
@@ -46,11 +45,26 @@ test("only main warms dependencies and only retrieval restores on a package miss
   const writer = cacheStep(warm);
   assert.deepEqual(
     restore.filter((line) => !/^(if|save-if):/.test(line)),
-    writer.filter((line) => !line.startsWith("id:")),
+    writer.filter((line) => !/^(id|lookup-only):/.test(line)),
   );
-  assert.ok(writer.includes("shared-key: retrieval-cpu-release-v1"));
+  assert.ok(
+    writer.includes(
+      "shared-key: retrieval-cpu-release-v1-${{ hashFiles('candidate/rust/Cargo.toml') }}",
+    ),
+  );
   assert.ok(writer.includes("cache-workspace-crates: false"));
   assert.ok(writer.includes("cache-bin: false"));
+});
+
+test("a daily cache probe handles runner changes and skips downloads and builds on a hit", () => {
+  assert.match(warm, /schedule:\s+- cron: "\d+ \d+ \* \* \*"/);
+  const writer = cacheStep(warm);
+  assert.ok(writer.includes("id: deps"));
+  assert.ok(writer.includes("lookup-only: true"));
+  const build = warm
+    .split(/^\s*- name: /m)
+    .find((step) => step.includes("run: cargo build"));
+  assert.match(build, /if: steps\.deps\.outputs\.cache-hit != 'true'/);
 });
 
 test("the warm build matches the Linux CPU package command and target", async (t) => {
