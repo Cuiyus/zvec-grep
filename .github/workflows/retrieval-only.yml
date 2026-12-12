@@ -11,6 +11,12 @@ on:
       candidate_repository:
         required: true
         type: string
+      contract_result:
+        description: Shared contract job result, including failures without a SHA
+        type: string
+      package_result:
+        description: Package job result for this side of a comparison
+        type: string
       validated_harness:
         description: Harness SHA checked by the comparison workflow
         type: string
@@ -71,34 +77,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Standalone runs use the same checks and build as a paired comparison.
-  quality-contract:
-    if: ${{ !inputs.validated_harness && !inputs.prepared_commit }}
-    uses: ./.github/workflows/retrieval-contract.yml
-    with:
-      embedding: ${{ inputs.embedding }}
-
-  package-candidate:
-    if: ${{ !inputs.validated_harness && !inputs.prepared_commit }}
-    uses: ./.github/workflows/retrieval-package.yml
-    with:
-      candidate_repository: ${{ inputs.candidate_repository || (inputs.candidate_ref == 'main' && 'zvec-ai/zvec-grep' || github.repository) }}
-      candidate_ref: ${{ inputs.candidate_ref }}
-      artifact_prefix: ${{ inputs.artifact_prefix || 'retrieval' }}
-      embedding: ${{ inputs.embedding }}
-
-  authorize:
-    name: Check access and bind the validated harness to the package
-    needs: [quality-contract, package-candidate]
-    if: >-
-      !cancelled() &&
-      ((needs.quality-contract.result == 'success' && needs.package-candidate.result == 'success') ||
-       (needs.quality-contract.result == 'skipped' && needs.package-candidate.result == 'skipped'))
+  # Check standalone access and remote settings before starting a cold build.
+  # Comparisons pass both job results even if neither job produced a SHA.
+  preflight:
+    if: ${{ !inputs.contract_result && !inputs.package_result && !inputs.validated_harness && !inputs.prepared_commit }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    outputs:
-      harness-commit: ${{ steps.bind.outputs.harness }}
-      candidate-commit: ${{ steps.bind.outputs.candidate }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -113,30 +97,71 @@ jobs:
         run: |
           test -n "$ZVEC_GREP_API_KEY" || { echo 'QWEN_EMBEDDING_API_KEY secret is missing'; exit 1; }
           test -n "$ZVEC_GREP_ENDPOINT" || { echo 'QWEN_EMBEDDING_ENDPOINT variable is missing'; exit 1; }
+
+  quality-contract:
+    needs: preflight
+    uses: ./.github/workflows/retrieval-contract.yml
+    with:
+      embedding: ${{ inputs.embedding }}
+
+  package-candidate:
+    needs: preflight
+    uses: ./.github/workflows/retrieval-package.yml
+    with:
+      candidate_repository: ${{ inputs.candidate_repository || (inputs.candidate_ref == 'main' && 'zvec-ai/zvec-grep' || github.repository) }}
+      candidate_ref: ${{ inputs.candidate_ref }}
+      artifact_prefix: ${{ inputs.artifact_prefix || 'retrieval' }}
+      embedding: ${{ inputs.embedding }}
+
+  authorize:
+    name: Check access and bind the validated harness to the package
+    needs: [preflight, quality-contract, package-candidate]
+    if: >-
+      !cancelled() && (needs.preflight.result == 'success' || (needs.preflight.result == 'skipped' && inputs.embedding == 'local'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      harness-commit: ${{ steps.bind.outputs.harness }}
+      candidate-commit: ${{ steps.bind.outputs.candidate }}
+      preparation-error: ${{ steps.bind.outputs.error }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/retrieval-authorize
+        id: access
+      # An authorized failed run still publishes diagnostics. Only a verified
+      # pair of outputs provides the candidate SHA required by the suites.
       - name: Verify both preparation outputs before running any suite
         id: bind
         env:
+          CONTRACT_RESULT: ${{ inputs.contract_result || needs.quality-contract.result }}
+          PACKAGE_RESULT: ${{ inputs.package_result || needs.package-candidate.result }}
           VALIDATED_HARNESS: ${{ inputs.validated_harness || needs.quality-contract.outputs.harness-commit }}
           PREPARED_COMMIT: ${{ inputs.prepared_commit || needs.package-candidate.outputs.candidate-commit }}
-          EXPECTED_COMMIT: ${{ inputs.prepared_commit && inputs.candidate_ref || '' }}
+          EXPECTED_COMMIT: ${{ needs.preflight.result == 'skipped' && inputs.candidate_ref || '' }}
         run: |
-          if [[ -z "$VALIDATED_HARNESS" || ! "$PREPARED_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Both the validated harness and a full package commit SHA are required." >&2
-            exit 1
+          harness="$(git rev-parse HEAD)"
+          echo "harness=$harness" >> "$GITHUB_OUTPUT"
+          if [[ "$CONTRACT_RESULT" != success || "$PACKAGE_RESULT" != success ]]; then
+            for status in "$CONTRACT_RESULT" "$PACKAGE_RESULT"; do
+              [[ "$status" =~ ^(success|failure|skipped|cancelled)$ ]] || exit 1
+            done
+            echo "error=quality-contract: $CONTRACT_RESULT, package-candidate: $PACKAGE_RESULT" >> "$GITHUB_OUTPUT"
+          elif [[ "$VALIDATED_HARNESS" != "$harness" ]]; then
+            echo "error=Missing or mismatched harness SHA" >> "$GITHUB_OUTPUT"
+          elif [[ ! "$PREPARED_COMMIT" =~ ^[0-9a-f]{40}$ || ( -n "$EXPECTED_COMMIT" && "$PREPARED_COMMIT" != "$EXPECTED_COMMIT" ) ]]; then
+            echo "error=Missing or mismatched package SHA" >> "$GITHUB_OUTPUT"
+          else
+            echo "candidate=$PREPARED_COMMIT" >> "$GITHUB_OUTPUT"
           fi
-          test "$VALIDATED_HARNESS" = "$(git rev-parse HEAD)"
-          if [ -n "$EXPECTED_COMMIT" ]; then
-            test "$PREPARED_COMMIT" = "$EXPECTED_COMMIT"
-          fi
-          echo "harness=$VALIDATED_HARNESS" >> "$GITHUB_OUTPUT"
-          echo "candidate=$PREPARED_COMMIT" >> "$GITHUB_OUTPUT"
 
   sweqa:
     name: SWE-QA20 (20 questions)
     env:
       RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
     needs: authorize
-    if: ${{ !cancelled() && needs.authorize.result == 'success' }}
+    if: ${{ !cancelled() && needs.authorize.result == 'success' && needs.authorize.outputs.candidate-commit != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -218,7 +243,7 @@ jobs:
     env:
       RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
     needs: authorize
-    if: ${{ !cancelled() && needs.authorize.result == 'success' }}
+    if: ${{ !cancelled() && needs.authorize.result == 'success' && needs.authorize.outputs.candidate-commit != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -297,7 +322,7 @@ jobs:
     env:
       RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
     needs: authorize
-    if: ${{ !cancelled() && needs.authorize.result == 'success' }}
+    if: ${{ !cancelled() && needs.authorize.result == 'success' && needs.authorize.outputs.candidate-commit != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -376,7 +401,7 @@ jobs:
     env:
       RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
     needs: authorize
-    if: ${{ !cancelled() && needs.authorize.result == 'success' }}
+    if: ${{ !cancelled() && needs.authorize.result == 'success' && needs.authorize.outputs.candidate-commit != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -452,7 +477,7 @@ jobs:
     env:
       RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
     needs: authorize
-    if: ${{ !cancelled() && needs.authorize.result == 'success' }}
+    if: ${{ !cancelled() && needs.authorize.result == 'success' && needs.authorize.outputs.candidate-commit != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -582,7 +607,7 @@ jobs:
     env:
       RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
     needs: authorize
-    if: ${{ !cancelled() && needs.authorize.result == 'success' }}
+    if: ${{ !cancelled() && needs.authorize.result == 'success' && needs.authorize.outputs.candidate-commit != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -694,45 +719,46 @@ jobs:
       - uses: ./.github/actions/retrieval-authorize
         id: access
       - name: Prepare trusted PDF source records
-        if: ${{ always() && steps.access.outcome == 'success' }}
+        if: ${{ always() && steps.access.outcome == 'success' && needs.authorize.outputs.candidate-commit != '' }}
         uses: ./.github/actions/retrieval-pdf-sources
+      # A failed preparation must not reuse suite artifacts from a prior attempt.
       - name: Download ZG report
-        if: ${{ always() && steps.access.outcome == 'success' }}
+        if: ${{ always() && steps.access.outcome == 'success' && needs.authorize.outputs.candidate-commit != '' }}
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact_prefix || 'retrieval' }}-zg-report
           path: ${{ runner.temp }}/results-input/zg
       - name: Download BEIR report
-        if: ${{ always() && steps.access.outcome == 'success' }}
+        if: ${{ always() && steps.access.outcome == 'success' && needs.authorize.outputs.candidate-commit != '' }}
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact_prefix || 'retrieval' }}-beir-report
           path: ${{ runner.temp }}/results-input/beir
       - name: Download DuRetrieval report
-        if: ${{ always() && steps.access.outcome == 'success' }}
+        if: ${{ always() && steps.access.outcome == 'success' && needs.authorize.outputs.candidate-commit != '' }}
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact_prefix || 'retrieval' }}-duretrieval-report
           path: ${{ runner.temp }}/results-input/duretrieval
       - name: Download Quarry report
-        if: ${{ always() && steps.access.outcome == 'success' }}
+        if: ${{ always() && steps.access.outcome == 'success' && needs.authorize.outputs.candidate-commit != '' }}
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact_prefix || 'retrieval' }}-quarry-report
           path: ${{ runner.temp }}/results-input/quarry
       - name: Download AACR report
-        if: ${{ always() && steps.access.outcome == 'success' }}
+        if: ${{ always() && steps.access.outcome == 'success' && needs.authorize.outputs.candidate-commit != '' }}
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact_prefix || 'retrieval' }}-aacr-report
           path: ${{ runner.temp }}/results-input/aacr
       - name: Download PDF report
-        if: ${{ always() && steps.access.outcome == 'success' }}
+        if: ${{ always() && steps.access.outcome == 'success' && needs.authorize.outputs.candidate-commit != '' }}
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:

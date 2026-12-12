@@ -752,6 +752,19 @@ test("a shared preparation gate must bind both commits and succeed", async () =>
   assert.equal((await buildCiSummary(options)).status, "failed");
 });
 
+test("preparation failures name the failed job even when no suites ran", async () => {
+  const error = "quality-contract: success, package-candidate: failure";
+  const summary = await buildCiSummary({
+    jobResults: {
+      authorize: { result: "success", outputs: { "preparation-error": error } },
+      sweqa: { result: "skipped" },
+    },
+  });
+  assert.equal(summary.status, "failed");
+  assert.ok(summary.errors.includes(error));
+  assert.ok(!summary.errors.some((reason) => reason.includes("missing job")));
+});
+
 test("fractional results are stable across task ordering and do not mutate evidence", async () => {
   const ranks = [1, 3, 7, 10, null, 6, 9, 5, 2, 8];
   const report = zgReport({

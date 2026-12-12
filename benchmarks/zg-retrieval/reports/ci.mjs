@@ -281,7 +281,9 @@ export async function buildCiSummary({
   // report the two preparation jobs directly.
   const prepared = jobResults.authorize?.outputs;
   const requiredJobs = ["authorize", "sweqa"];
-  if (prepared?.["candidate-commit"]) {
+  if (prepared?.["preparation-error"]) {
+    errors.push(prepared["preparation-error"]);
+  } else if (prepared?.["candidate-commit"]) {
     if (
       !/^[a-f0-9]{40}$/.test(candidateCommit) ||
       !/^[a-f0-9]{40}$/.test(harnessCommit) ||
