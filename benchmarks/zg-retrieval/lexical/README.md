@@ -1,5 +1,7 @@
 # Identifier filter experiment
 
+[Results, costs and changed questions](RESULTS.md) cover all eight configurations.
+
 This Retrieval-only comparison measures how optional native token filters affect
 code search after [#508](https://github.com/zvec-ai/zvec-grep/pull/508).
 The branch does not enable them by default. Use the rebuilt shared library
