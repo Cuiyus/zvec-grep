@@ -91,6 +91,13 @@ Repeated chunks keep their native ranks. Code/text Entity matches require full c
 
 Frozen SWE-QA20 inputs are [the source lock](data/source.lock.json), [queries](data/queries.jsonl), [protocol](configs/protocol.json) and [Gold](gold/). Protocol `sweqa20-zg-rust-three-modes-mcp-full-v8` uses report schema 7. QA containment scoring is version 2. Compare matching protocols and Gold versions; legacy SWE-QA20 File nDCG retains its repository macro average.
 
+### Reading the reviewed scores
+
+- [Pilot schema 4](expansion/README.md#gold-and-scoring) requires exact relative paths. Quarry and DuRetrieval also retain the published-label results. Quarry runs 20 queries and uses 18 for reviewed quality means. The original queries remain unchanged.
+- **Reading budget v1** shows full Entity Recall@10 beside coverage within the first 32 and 64 KiB of the same code/text response. Each prefix includes UTF-8 headers, metadata and separators. Only complete source lines count. Ranks stay fixed. A question contributes to a metric only when all five calls can be scored. The counts beside each score can differ. Missing evidence stays N/A. Use the stage trace below to distinguish an index gap from a ranking miss.
+- **Evidence roles v1** reports direct and supporting Recall@10 separately for [six reviewed queries](metrics/evidence-roles.mjs). An implementation or passage can substitute for another member of its group. Each group gets one vote per call. The result is averaged over five calls. Only these per-question diagnostics use the groups. The original Entity scores remain available. These roles are AI judgments pending owner review.
+- **PDF review v1** keeps official page scores and adds Page Recall@10 excluding #201 and #206 (48 small or 316 full). The cited pages give total hours and an employment share for #201, and counts for #206. The questions ask about part-time hours growth and a mobility rate respectively. Other queries have not all undergone semantic review.
+
 See [SWE-QA20 design](zg-retrieval-only-sweqa20-design.md), [pilot data and scoring](expansion/README.md), [QA labels](gold/qa-pairs.md) and [matching / nDCG reference](../docs/retrieval-only-qa-reference.md) for full definitions.
 
 AACR uses [seven enabled code-review queries](expansion/AACR.md) with the shared File and Entity scorers unchanged: six semantic queries are scored and one exact-lookup control is reported separately. Its labels are AI-reviewed development evidence, not human-validated or exhaustive.
