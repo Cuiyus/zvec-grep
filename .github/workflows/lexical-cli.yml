@@ -1,0 +1,27 @@
+name: Lexical benchmark CLI
+on:
+  push:
+    branches: [dev/fts-lexical-508]
+    paths: ['.github/workflows/lexical-cli.yml', 'rust/**']
+permissions:
+  contents: read
+jobs:
+  cli:
+    if: github.repository == 'Cuiyus/zvec-grep'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-candidate-package
+        with:
+          candidate_repository: ${{ github.repository }}
+          candidate_ref: ${{ github.sha }}
+          cache_namespace: lexical-cli
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lexical-cli
+          path: ${{ runner.temp }}/rust-package-cache/
+          retention-days: 14
+          if-no-files-found: error
