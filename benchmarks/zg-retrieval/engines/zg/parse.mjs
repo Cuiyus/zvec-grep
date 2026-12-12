@@ -99,28 +99,29 @@ function parseRange(text) {
   fail(`Unknown range: ${text}`);
 }
 
-// Legacy headers prefix the path with space-delimited fields. Only matchedBy
-// affects route validation. The path itself can contain spaces.
+// Only a legacy matchedBy prefix identifies header fields. In compact output
+// even "score=0.1 " can be part of the filename.
 function parseHeader(line) {
   const match =
-    /^#\s*([1-9]\d*)\s+(?:\[(?:group_coverage: [^\]]+|global_fill)\]\s+)?(.+?):(\d+(?:-\d+)?|file|page:\d+|bytes:\d+-\d+)\s*$/.exec(
+    /^#\s*([1-9]\d*)\s(.+?):(\d+(?:-\d+)?|file|page:\d+|bytes:\d+-\d+)\s*$/.exec(
       line,
     );
   if (!match) fail("Invalid ranked search result.");
   let path = match[2];
-  let matched_by = null;
-  const fields = /^(?:[\w.-]+=[^\s/]+\s+)+/.exec(path)?.[0];
-  if (fields && /\b(?:matchedBy|score)=/.test(fields)) {
-    for (const field of fields.trimEnd().split(/\s+/)) {
-      if (!field.startsWith("matchedBy=")) continue;
-      if (matched_by) fail("Duplicate search route.");
-      matched_by = field.slice("matchedBy=".length);
-      if (!["fts", "vector", "fts+vector", "lexical"].includes(matched_by))
-        fail("Unknown search route.");
-    }
-    path = path.slice(fields.length);
+  const legacy =
+    /^\s*(?:\[(?:group_coverage: [^\]]+|global_fill)\]\s+)?(score=\S+\s+)?matchedBy=(\S+)\s/.exec(
+      path,
+    );
+  const matched_by = legacy?.[2] ?? null;
+  if (legacy) {
+    if (!["fts", "vector", "fts+vector", "lexical"].includes(matched_by))
+      fail("Unknown search route.");
+    path = path.slice(legacy[0].length);
+    // A score may precede or follow the route. Consume it only once.
+    if (!legacy[1])
+      path = path.replace(/^score=-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?\s/i, "");
   }
-  if (!relativePath(path) || path.startsWith("matchedBy="))
+  if (!relativePath(path) || /^\s*matchedBy=/.test(path))
     fail("Expected an unambiguous repository-relative path.");
   return {
     rank: Number(match[1]),
@@ -144,6 +145,11 @@ export function parseVisibleResponse(response) {
   let freshness = null;
   let emptyReason = null;
   for (const line of lines) {
+    // The renderer indents quoted text by two spaces or a tab. A single
+    // padding space on a result header must not hide its native rank.
+    const preview =
+      (section !== "metadata" || item?.range.kind === "other") &&
+      /^(?: {2}|\t)(.*)$/.exec(line);
     const status = /^freshness:\s*(\S+)/.exec(line);
     if (status) {
       freshness = status[1];
@@ -156,9 +162,9 @@ export function parseVisibleResponse(response) {
         : "no_searchable_files";
       continue;
     }
-    if (/^#\s*\d/.test(line)) {
+    if (!preview && /^\s*#\s*[+-]?\d/.test(line)) {
       if (emptyReason) fail("Conflicting search results.");
-      const hit = parseHeader(line);
+      const hit = parseHeader(line.trimStart());
       if (hit.rank !== items.length + 1 || hit.rank > 10)
         fail("Expected consecutive native top-10 ranks.");
       item = {
@@ -193,6 +199,15 @@ export function parseVisibleResponse(response) {
       item.matched_range = parseRange(line.slice("matched:".length).trim());
       continue;
     }
+    if (section === "outline") {
+      item.outline.push(line);
+      continue;
+    }
+    if (line === "" || line === "..." || line === "  …") continue;
+    if (preview) {
+      item.unnumbered_source.push(preview[1]);
+      continue;
+    }
     const source =
       /^(\d+)(?::|-)?\t(.*)$/.exec(line) ??
       (item.range.kind === "text" && /^ *(\d+): (.*)$/.exec(line));
@@ -212,31 +227,6 @@ export function parseVisibleResponse(response) {
       )
         fail("Visible source falls outside the item's public range.");
       item.source_lines.push({ line: number, text: source[2] });
-      section = "source";
-      continue;
-    }
-    if (
-      line.startsWith("\t") &&
-      item.range.kind === "other" &&
-      section !== "outline"
-    ) {
-      item.unnumbered_source.push(line.slice(1));
-      section = "source";
-      continue;
-    }
-    if (line === "" || line === "..." || line === "  …") {
-      if (section === "outline") item.outline.push(line);
-      continue;
-    }
-    if (
-      line.startsWith("  ") &&
-      (section === "source" || item.range.kind === "other")
-    ) {
-      item.unnumbered_source.push(line.slice(2));
-      continue;
-    }
-    if (section === "outline") {
-      item.outline.push(line);
       continue;
     }
     item.metadata.push(line);

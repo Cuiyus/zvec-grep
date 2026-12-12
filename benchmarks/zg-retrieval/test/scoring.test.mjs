@@ -217,7 +217,7 @@ test("header annotations can move without changing paths or hiding a route misma
   const { items } = parseVisibleResponse(
     response(
       [
-        "#1 score=0.91 matchedBy=vector confidence=high src/a file.py:2",
+        "#1 score=0.91 matchedBy=vector src/a file.py:2",
         "#2 docs/lang=en example.md:file",
         "  #3 fake.py:2",
         "  No matches.",
@@ -230,6 +230,58 @@ test("header annotations can move without changing paths or hiding a route misma
   );
   assert.throws(() => validateSearchRoute(items, "fts"), /matchedBy=vector/);
   assert.doesNotThrow(() => validateSearchRoute(items, "vector"));
+  assert.deepEqual(items[1].unnumbered_source, ["#3 fake.py:2", "No matches."]);
+});
+
+test("header-like filename prefixes remain part of the scored path", () => {
+  for (const [prefix, path] of [
+    ["matchedBy=fts ", "lang=en status.py"],
+    ["score=0.91 matchedBy=vector ", "confidence=high src/a file.py"],
+    ["score=0.91 matchedBy=vector ", "score=0.1 status.py"],
+    ["[global_fill] matchedBy=fts score=0.5 ", "lang=en status.py"],
+    ["", "score=0.1 status.py"],
+    ["", "[global_fill] status.py"],
+    ["", " status.py"],
+  ]) {
+    const { items } = parseVisibleResponse(
+      response("#1 " + prefix + path + ":20-21"),
+    );
+    assert.equal(items[0].path, path);
+    assert.equal(scoreFileRetrieval(items, [{ path }]).hit_at_1, 1, path);
+  }
+});
+
+test("legacy outline text cannot supply source coordinates", () => {
+  const body = [
+    "outline:",
+    "def status(code):",
+    "    200: OK",
+    "    #2 fake.py:1",
+    "matched: 21",
+    "source:",
+    "20\tdef status(code):",
+    "21\t    return str(code)",
+  ];
+  const [hit] = parseVisibleResponse(response(item(1, body.join("\n")))).items;
+  assert.deepEqual(hit.outline, body.slice(1, 4));
+  assert.equal(hit.matched_range.start_line, 21);
+  assert.deepEqual(
+    hit.source_lines.map(({ line }) => line),
+    [20, 21],
+  );
+});
+
+test("a padded final rank still counts toward file retrieval", () => {
+  for (const body of [
+    "#1 other.py:1\n  1: x\n #2 wanted.md:file",
+    "#1 matchedBy=fts other.py:1\noutline:\ndef other():\n# 2 matchedBy=fts wanted.md:file",
+  ]) {
+    const { items } = parseVisibleResponse(response(body));
+    assert.equal(
+      scoreFileRetrieval(items, [{ path: "wanted.md" }]).first_hit_rank,
+      2,
+    );
+  }
 });
 
 test("compact framing rejects malformed ranks, source coordinates and mixed results", () => {
@@ -240,6 +292,9 @@ test("compact framing rejects malformed ranks, source coordinates and mixed resu
     "#1 pkg/main.py:20-40\n  19: def wanted():\n",
     "#1 pkg/main.py:20-40\n  20: def wanted():\n  20: duplicate\n",
     "#1 pkg/main.py:20-40\n#2 missing range\n",
+    "#1 pkg/main.py:20-40\n #2 missing range\n",
+    "#1 pkg/main.py:20-40\n#-2 other.py:2\n",
+    "No matches.\n #1 pkg/main.py:20-40\n",
     "#1 pkg/main.py:20-40\n#2 ../bad.py:1\n",
     "#1 matchedBy=fts matchedBy=vector pkg/main.py:20-40\n",
     "#1 pkg/main.py:20-40\n  0: invalid\n",
@@ -396,6 +451,7 @@ test("Rust MCP default outline and unnumbered source remain public evidence", ()
         "outline: function wanted",
         "source:",
         "  def wanted():",
+        "    #2 fake.py:1",
         "    return result",
       ].join("\n"),
     ),
@@ -403,6 +459,7 @@ test("Rust MCP default outline and unnumbered source remain public evidence", ()
   assert.deepEqual(parsed.items[0].outline, ["function wanted"]);
   assert.deepEqual(parsed.items[0].unnumbered_source, [
     "def wanted():",
+    "  #2 fake.py:1",
     "  return result",
   ]);
 });

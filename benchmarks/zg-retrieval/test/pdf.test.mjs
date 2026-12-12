@@ -75,6 +75,23 @@ test("only native locations are required for PDF page ranking", () => {
   );
 });
 
+test("PDF replay prefers exact file names over display padding", () => {
+  const documents = [
+    ...pointContext.documents,
+    { path: " manual.pdf", pages: 4 },
+  ];
+  const parse = (value) =>
+    parseDetail(pointDetail.replace("File: manual.pdf", `File: ${value}`), {
+      ...pointContext,
+      documents,
+    });
+  const [plain] = parseDetail(pointDetail, pointContext);
+  const spaced = { ...plain, path: " manual.pdf" };
+  assert.deepEqual(parse(" manual.pdf"), [spaced]);
+  assert.deepEqual(parse("   manual.pdf"), [plain]);
+  assert.deepEqual(parse("   /tmp/corpus/ manual.pdf"), [spaced]);
+});
+
 test("PDF replay preserves the original summary whitespace and normalized boxes", () => {
   const [hit] = parseDetail(
     detail.replace("#1 paragraph score=0.5", "#1  paragraph "),

@@ -44,13 +44,14 @@ export function parseDetail(
     if (!line) continue;
     boxLines = undefined;
     let m;
-    if ((m = /^File\s*:\s*(.*)$/i.exec(line))) {
+    if ((m = /^File\s*: ?(.*)$/i.exec(line))) {
       assert.ok(!path || item, "file without results");
-      path = m[1];
+      // The CLI prints one separator space. Further spaces may belong to the file.
+      path = m[1].replaceAll("\\", "/");
+      if (!docMap.has(path)) path = path.trimStart();
       assert.ok(path, "missing result file");
       if (paths.isAbsolute(path))
-        path = paths.relative(root, paths.resolve(path));
-      path = path.replaceAll("\\", "/");
+        path = paths.relative(root, paths.resolve(path)).replaceAll("\\", "/");
       assert.ok(docMap.has(path), `unrecognized result file: ${path}`);
       item = undefined;
     } else if (/^#\s*\d/.test(line)) {
