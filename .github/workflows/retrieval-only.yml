@@ -467,8 +467,12 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  aacr:
-    name: AACR / search traces (seven enabled queries)
+  aacr-shard:
+    name: AACR / ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [elasticsearch, other]
     env:
       RETRIEVAL_EMBEDDING: ${{ inputs.embedding }}
     needs: [authorize, package-candidate]
@@ -503,11 +507,58 @@ jobs:
         run: |
           node benchmarks/zg-retrieval/expansion/run.mjs \
             --suite aacr \
+            --aacr-shard "${{ matrix.shard }}" \
             --package "$RUNNER_TEMP/package/candidate.tgz" \
             --output "$RUNNER_TEMP/aacr" \
             --model-cache "$RUNNER_TEMP/aacr-model-cache" \
             --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
             ${{ inputs.gold_stages && '--gold-stages' || '' }}
+      - name: Preserve AACR shard inputs and evidence
+        if: ${{ always() && steps.access.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact_prefix || 'retrieval' }}-aacr-shard-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/aacr/merge/
+            ${{ runner.temp }}/aacr/evidence/
+            !${{ runner.temp }}/aacr/evidence/**/runtime-home/**
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  aacr:
+    name: AACR / search traces (seven enabled queries)
+    needs: [authorize, package-candidate, aacr-shard]
+    if: ${{ !cancelled() && needs.aacr-shard.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.authorize.outputs.harness-commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/retrieval-authorize
+        id: access
+      - name: Download Elasticsearch
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact_prefix || 'retrieval' }}-aacr-shard-elasticsearch
+          path: ${{ runner.temp }}/aacr-input/elasticsearch
+      - name: Download the other three repositories
+        if: ${{ always() && steps.access.outcome == 'success' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact_prefix || 'retrieval' }}-aacr-shard-other
+          path: ${{ runner.temp }}/aacr-input/other
+      - name: Merge all four repositories and check shard status
+        if: ${{ always() && steps.access.outcome == 'success' }}
+        run: |
+          node benchmarks/zg-retrieval/expansion/merge-aacr.mjs \
+            --input "$RUNNER_TEMP/aacr-input" \
+            --output "$RUNNER_TEMP/aacr" \
+            --candidate-commit "${{ needs.package-candidate.outputs.candidate-commit }}" \
+            ${{ inputs.gold_stages && '--gold-stages' || '' }}
+          test "${{ needs.aacr-shard.result }}" = success
       - name: Publish AACR results for this job
         if: ${{ always() && steps.access.outcome == 'success' }}
         run: |
@@ -521,17 +572,28 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.artifact_prefix || 'retrieval' }}-aacr-report
+          overwrite: true
           path: |
             ${{ runner.temp }}/aacr/report.json
             ${{ runner.temp }}/aacr/report.md
             ${{ runner.temp }}/aacr/gold-stages.json
           if-no-files-found: warn
           retention-days: 14
+      - name: Collect AACR public evidence by repository
+        if: ${{ always() && steps.access.outcome == 'success' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/aacr/evidence"
+          for directory in "$RUNNER_TEMP"/aacr-input/*/evidence; do
+            if [ -d "$directory" ]; then
+              cp -R "$directory/." "$RUNNER_TEMP/aacr/evidence/"
+            fi
+          done
       - name: Preserve AACR public evidence
         if: ${{ always() && steps.access.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.artifact_prefix || 'retrieval' }}-aacr-evidence
+          overwrite: true
           path: |
             ${{ runner.temp }}/aacr/evidence/
             !${{ runner.temp }}/aacr/evidence/**/runtime-home/**

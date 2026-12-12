@@ -128,6 +128,7 @@ test("Retrieval-only retains its reusable and manual candidate/embedding inputs"
     "beir",
     "duretrieval",
     "quarry",
+    "aacr-shard",
     "aacr",
     "pdf",
     "results",
@@ -269,7 +270,7 @@ test("local embedding is the default and remote Qwen credentials stay scoped to 
     "beir",
     "duretrieval",
     "quarry",
-    "aacr",
+    "aacr-shard",
     "pdf",
   ]) {
     assert.match(
@@ -318,8 +319,9 @@ test("the six suites run in independent jobs using one candidate package", async
     new Set(lock.repositories.map((repo) => repo.repository)).size,
     11,
   );
-  assert.equal(Object.keys(jobs).length, 10);
-  assert.doesNotMatch(workflow, /strategy:|fromJSON\(/);
+  assert.equal(Object.keys(jobs).length, 11);
+  for (const [name, job] of Object.entries(jobs))
+    if (name !== "aacr-shard") assert.doesNotMatch(job, /strategy:|fromJSON\(/);
   const runner = steps(jobs.sweqa).find((entry) =>
     entry.includes("node benchmarks/zg-retrieval/run.mjs"),
   );
@@ -333,11 +335,14 @@ test("the six suites run in independent jobs using one candidate package", async
     "beir",
     "duretrieval",
     "quarry",
-    "aacr",
+    "aacr-shard",
     "pdf",
   ]) {
     assert.match(jobs[suite], /inputs\.gold_stages && '--gold-stages'/);
-    assert.match(jobs[suite], /gold-stages\.json/);
+    assert.match(
+      jobs[suite === "aacr-shard" ? "aacr" : suite],
+      /gold-stages\.json/,
+    );
   }
   assert.doesNotMatch(runner, /--repository\b/);
   assert.match(jobs["quality-contract"], /uses: actions\/setup-python@/);
@@ -345,7 +350,7 @@ test("the six suites run in independent jobs using one candidate package", async
   assert.match(jobs.sweqa, /ci-report\.mjs/);
   assert.match(jobs.sweqa, /name:.*-zg-report/);
   assert.match(jobs.sweqa, /\$GITHUB_STEP_SUMMARY/);
-  for (const suite of ["beir", "duretrieval", "quarry", "aacr"]) {
+  for (const suite of ["beir", "duretrieval", "quarry"]) {
     assert.match(jobs[suite], /needs: \[authorize, package-candidate\]/);
     assert.match(jobs[suite], new RegExp(`--suite ${suite}`));
     assert.match(jobs[suite], new RegExp(`name:.*-${suite}-report`));
@@ -358,6 +363,33 @@ test("the six suites run in independent jobs using one candidate package", async
   assert.match(jobs.duretrieval, /pyarrow|requirements-duretrieval\.txt/);
   assert.match(jobs.beir, /requirements-beir\.txt/);
   assert.doesNotMatch(jobs.quarry, /pip install|python -m venv|SDK parity/);
+});
+
+test("AACR shards keep isolated evidence and feed one complete report even on failures", () => {
+  const shard = jobs["aacr-shard"];
+  assert.match(shard, /needs: \[authorize, package-candidate\]/);
+  assert.match(shard, /fail-fast: false/);
+  assert.match(shard, /shard: \[elasticsearch, other\]/);
+  assert.match(
+    shard,
+    /--suite aacr\s+\\\s+--aacr-shard "\$\{\{ matrix\.shard \}\}"/,
+  );
+  assert.match(shard, /-aacr-shard-\$\{\{ matrix\.shard \}\}/);
+  assert.match(shard, /\/aacr\/merge\//);
+  assert.match(shard, /!.*\/aacr\/evidence\/\*\*\/runtime-home\/\*\*/);
+  const merge = jobs.aacr;
+  assert.match(merge, /needs: \[authorize, package-candidate, aacr-shard\]/);
+  assert.match(merge, /!cancelled\(\).*needs\.aacr-shard\.result != 'skipped'/);
+  for (const name of ["elasticsearch", "other"]) {
+    assert.ok(merge.includes("-aacr-shard-" + name));
+    assert.ok(merge.includes("/aacr-input/" + name));
+  }
+  assert.match(merge, /merge-aacr\.mjs/);
+  assert.match(merge, /inputs\.gold_stages && '--gold-stages'/);
+  assert.match(merge, /test "\$\{\{ needs\.aacr-shard\.result \}\}" = success/);
+  assert.match(merge, /-aacr-report/);
+  assert.match(merge, /-aacr-evidence/);
+  assert.doesNotMatch(merge, /secrets\.|continue-on-error/);
 });
 
 test("PDF prepares frozen inputs and runs the same package without exposing credentials to preparation", () => {
@@ -673,6 +705,7 @@ test("the selected workflow ref is frozen once for every downstream job", () => 
     "beir",
     "duretrieval",
     "quarry",
+    "aacr-shard",
     "aacr",
     "pdf",
     "results",
@@ -728,7 +761,7 @@ test("the selected source is built from rust/ and exact-commit package caching b
     "beir",
     "duretrieval",
     "quarry",
-    "aacr",
+    "aacr-shard",
     "pdf",
   ]) {
     assert.match(jobs[suite], /Verify the candidate package identity/);
@@ -740,7 +773,7 @@ test("the selected source is built from rust/ and exact-commit package caching b
 });
 
 test("every independently rerunnable job checks benchmark access before doing work", () => {
-  assert.equal(Object.keys(jobs).length, 10);
+  assert.equal(Object.keys(jobs).length, 11);
   assert.ok(jobs.results && jobs.sweqa && jobs.authorize);
   for (const [name, job] of Object.entries(jobs)) {
     const entries = steps(job);

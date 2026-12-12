@@ -10,9 +10,11 @@ import {
   targetsForTask,
 } from "../expansion/datasets.mjs";
 import {
+  AACR_SHARDS,
   aacrCorpusId,
   aacrModelArtifactManifest,
   prepareAacrRepository,
+  selectAacrShard,
   validateAacrLock,
   validateAacrSourceAudits,
 } from "../expansion/aacr.mjs";
@@ -22,10 +24,17 @@ import {
   verifyPilotGoldSources,
 } from "../expansion/gold.mjs";
 import {
+  createPilotReport,
+  main as runPilot,
+  pilotStageCalls,
   searchArguments,
   summarizePilotRows,
   summarizePilotBreakdown,
+  writeReport,
 } from "../expansion/run.mjs";
+import { mergeAacr } from "../expansion/merge-aacr.mjs";
+import { summarizeIndexCounts } from "../core/index-counts.mjs";
+import { writeGoldStages } from "../reports/gold-stages.mjs";
 import { summarizeRepeatedQuality } from "../metrics/repetitions.mjs";
 import { buildCombined } from "../expansion/combined.mjs";
 import {
@@ -35,7 +44,7 @@ import {
 } from "../expansion/config.mjs";
 import { scoreFileRetrieval } from "../metrics/files.mjs";
 import { scoreNdcg } from "../metrics/ndcg.mjs";
-import { objectHash, run, sha256 } from "../core/io.mjs";
+import { objectHash, readJson, run, sha256, writeJson } from "../core/io.mjs";
 
 const data = new URL("../expansion/data/aacr.json", import.meta.url);
 const gold = new URL("../expansion/gold/aacr.json", import.meta.url);
@@ -361,6 +370,185 @@ async function successfulAacrReport() {
     breakdown: summarizePilotBreakdown(pilot, rows),
   };
 }
+
+test("AACR shard selection is opt-in and restricted to the two pinned groups", async () => {
+  const pilot = await loadPilot("aacr");
+  const parts = AACR_SHARDS.map((name) => selectAacrShard(pilot, name));
+  assert.deepEqual(parts.flatMap(pilotCorpusIds), pilotCorpusIds(pilot));
+  assert.deepEqual(
+    parts.flatMap((p) => p.lock.tasks),
+    pilot.lock.tasks,
+  );
+  assert.deepEqual(
+    parts[1].lock.tasks.map((task) => task.id),
+    ["E01"],
+  );
+  const args = ["--package", "unused", "--output", "unused", "--suite"];
+  await assert.rejects(
+    runPilot([...args, "quarry", "--aacr-shard", "other"]),
+    /requires --suite aacr/,
+  );
+  await assert.rejects(
+    runPilot([...args, "aacr", "--aacr-shard", "all"]),
+    /unknown AACR shard/,
+  );
+});
+
+async function aacrShards(t, capture) {
+  const input = await mkdtemp(join(tmpdir(), "aacr-shards-"));
+  t.after(() => rm(input, { recursive: true, force: true }));
+  const full = await successfulAacrReport();
+  const pilot = await loadPilot("aacr");
+  const commit = full.candidate_commit;
+  const captures = new Map();
+  for (const shard of AACR_SHARDS) {
+    const selected = selectAacrShard(pilot, shard);
+    const directory = join(input, shard, "merge");
+    const part = createPilotReport(selected, commit, capture);
+    part.aacr_shard = shard;
+    part.package = {
+      name: "@zvec/zvec-grep",
+      version: "1.0.0",
+      runtime: "rust-native",
+      tarball_sha256: sha256("tarball"),
+      consumer_lock_sha256: sha256("lock"),
+    };
+    const ids = pilotCorpusIds(selected);
+    for (const id of ids) {
+      part.index_seconds[id] = 10;
+      part.source_audits[id] = full.source_audits[id];
+    }
+    part.index_counts = summarizeIndexCounts(
+      ids.map((id) => ({ id, entities: 30, fragments: 40 })),
+    );
+    part.rows = full.rows.filter((row) => ids.includes(row.corpus_id));
+    for (const row of part.rows) {
+      const raw = join(input, shard, "evidence", row.corpus_id, "raw");
+      await mkdir(raw, { recursive: true });
+      for (const call of row.calls) {
+        call.latency_ms = shard === "elasticsearch" ? 50 : 1;
+        const name = `${row.task_id}-${row.mode}-${call.repetition}.json`;
+        const response = {};
+        if (capture && name === "E01-fts-1.json") {
+          const trace = {
+            version: 1,
+            group_id: "Q1",
+            limit: 10,
+            index_observed: true,
+            index_read_ms: 1,
+            routes: { fts: {} },
+            files: {},
+            watched_paths: row.targets.map(({ path }) => path),
+            sizes: { merged: 0, fused: 0, loaded: 0, selected: 0 },
+          };
+          response._meta = { zg_stage_trace: [trace] };
+          captures.set("E01/fts/1", trace);
+        }
+        const bytes = JSON.stringify({ response });
+        await writeFile(join(raw, name), bytes);
+        call.raw_sha256 = sha256(bytes);
+      }
+    }
+    if (capture)
+      part.gold_stages = await writeGoldStages(
+        directory,
+        pilotStageCalls(selected, part, captures),
+      );
+    await writeReport(directory, part, selected);
+  }
+  return { input, full, pilot, commit, captures };
+}
+
+test("merging AACR shards recomputes the seven-query summary and all stage calls", async (t) => {
+  const { input, full, pilot, commit, captures } = await aacrShards(t, true);
+  const output = join(input, "output");
+  await mergeAacr(input, output, commit, true);
+  const report = await readJson(join(output, "report.json"));
+  assert.equal(report.status, "success");
+  assert.equal(report.aacr_shard, undefined);
+  assert.deepEqual(report.rows, JSON.parse(JSON.stringify(full.rows)));
+  assert.deepEqual(
+    report.summary,
+    summarizePilotRows(full.rows, pilot.modes, 7),
+  );
+  assert.deepEqual(report.breakdown, summarizePilotBreakdown(pilot, full.rows));
+  assert.equal(report.summary[0].measurements.latency_ms_mean, 8);
+  assert.deepEqual(report.source_audits, full.source_audits);
+  assert.equal(report.index_counts.entities, 120);
+  assert.equal(report.index_counts.fragments, 160);
+  assert.equal(report.gold_stages.calls, 105);
+  assert.equal(report.gold_stages.observed_calls, 1);
+  const stages = await readJson(join(output, "gold-stages.json"));
+  assert.deepEqual(stages.summary, report.gold_stages);
+  assert.equal(
+    objectHash(stages.calls),
+    objectHash(pilotStageCalls(pilot, full, captures)),
+  );
+  assert.match(await readFile(join(output, "report.md"), "utf8"), /7\/7/);
+  await assert.rejects(mergeAacr(input, output, commit, true), /EEXIST/);
+});
+
+test("AACR merge rejects missing shards or stage calls without dropping questions", async (t) => {
+  const { input, commit } = await aacrShards(t, true);
+  const path = join(input, "elasticsearch", "merge", "gold-stages.json");
+  const stages = await readJson(path);
+  await writeJson(path, { ...stages, calls: stages.calls.slice(1) });
+  const invalid = await mergeAacr(input, join(input, "invalid"), commit, true);
+  assert.equal(invalid.status, "failed");
+  assert.equal(invalid.gold_stages.calls, 105);
+  await rm(join(input, "other"), { recursive: true });
+  await writeJson(path, stages);
+  const partial = await mergeAacr(input, join(input, "partial"), commit, true);
+  assert.equal(partial.status, "failed");
+  assert.equal(partial.rows.length, 21);
+  assert.equal(partial.summary[0].completed, 1);
+  assert.equal(partial.summary[0].planned, 7);
+  assert.equal(partial.index_counts.entities, null);
+  assert.ok(
+    partial.failures.some((failure) => failure.reason.includes("ENOENT")),
+  );
+});
+
+test("AACR merge verifies run identities, source audits, rows and failures without stage capture", async (t) => {
+  const { input, commit } = await aacrShards(t, false);
+  const valid = await mergeAacr(input, join(input, "valid"), commit);
+  assert.equal(valid.status, "success");
+  assert.equal(valid.gold_stages, undefined);
+  const missingStages = await mergeAacr(
+    input,
+    join(input, "no-stages"),
+    commit,
+    true,
+  );
+  assert.equal(missingStages.status, "failed");
+  assert.equal(missingStages.gold_stages.observed_calls, 0);
+  const path = join(input, "elasticsearch", "merge", "report.json");
+  const original = await readJson(path);
+  for (const [key, change] of Object.entries({
+    commit: (p) => (p.candidate_commit = "b".repeat(40)),
+    package: (p) => (p.package.tarball_sha256 = sha256("different")),
+    model: (p) =>
+      (Object.values(p.source_audits)[0].model_sha256 = sha256("different")),
+    source: (p) => (Object.values(p.source_audits)[0].verified = false),
+    evidence: (p) => (p.rows[0].calls[0].raw_sha256 = sha256("different")),
+    duplicate: (p) => p.rows.push(p.rows[0]),
+    missing: (p) => p.rows[0].calls.pop(),
+    failure: (p) => {
+      p.failures.push({ task_id: "E01", reason: "failed fixture" });
+      p.status = "failed";
+    },
+  })) {
+    const part = structuredClone(original);
+    change(part);
+    await writeJson(path, part);
+    const result = await mergeAacr(input, join(input, key), commit);
+    assert.equal(result.status, "failed", key);
+    assert.equal(result.rows.length, 21);
+    assert.ok(result.failures.length);
+    if (key === "failure")
+      assert.equal(result.failures[0].reason, "failed fixture");
+  }
+});
 
 test("combined reports bind the control role and Gold identity to frozen inputs", async () => {
   const report = await successfulAacrReport();
