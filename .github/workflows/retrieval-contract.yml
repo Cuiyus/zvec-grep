@@ -54,6 +54,9 @@ jobs:
             --sources-only \
             --cache "$RUNNER_TEMP/pdf-hr-source-cache"
       - name: Test retrieval metrics, replay protocols and upstream nDCG oracle
+        # Offline fixtures select remote models explicitly when needed.
+        env:
+          RETRIEVAL_EMBEDDING: local
         run: node --test benchmarks/zg-retrieval/test/*.test.mjs
       - name: Test PDF preparation and the real CPU scoring backend
         run: |

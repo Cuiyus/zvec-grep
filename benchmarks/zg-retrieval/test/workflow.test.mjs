@@ -316,6 +316,15 @@ test("one shared contract runs alongside both builds and each side waits for its
   );
   assert.match(
     jobs.authorize,
+    /needs\.quality-contract\.result == 'skipped' && needs\.package-candidate\.result == 'skipped'\)\)/,
+  );
+  assert.ok(
+    jobs.authorize.includes(
+      'if [[ -z "$VALIDATED_HARNESS" || ! "$PREPARED_COMMIT" =~ ^[0-9a-f]{40}$ ]]',
+    ),
+  );
+  assert.match(
+    jobs.authorize,
     /test "\$VALIDATED_HARNESS" = "\$\(git rev-parse HEAD\)"/,
   );
   assert.match(
@@ -371,7 +380,11 @@ test("local embedding is the default and remote Qwen credentials stay scoped to 
     jobs.results,
     /RETRIEVAL_EMBEDDING: \$\{\{ inputs\.embedding \}\}/,
   );
-  assert.doesNotMatch(contractJob, /RETRIEVAL_EMBEDDING/);
+  const overrides = steps(contractJob).filter((entry) =>
+    entry.includes("RETRIEVAL_EMBEDDING"),
+  );
+  assert.equal(overrides.length, 1);
+  assert.match(overrides[0], /RETRIEVAL_EMBEDDING: local\s+run: node --test/);
 });
 
 test("the six suites run in independent jobs using one candidate package", async () => {

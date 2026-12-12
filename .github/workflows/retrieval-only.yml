@@ -93,8 +93,7 @@ jobs:
     if: >-
       !cancelled() &&
       ((needs.quality-contract.result == 'success' && needs.package-candidate.result == 'success') ||
-       (needs.quality-contract.result == 'skipped' && needs.package-candidate.result == 'skipped' &&
-        inputs.validated_harness != '' && inputs.prepared_commit != ''))
+       (needs.quality-contract.result == 'skipped' && needs.package-candidate.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -121,8 +120,11 @@ jobs:
           PREPARED_COMMIT: ${{ inputs.prepared_commit || needs.package-candidate.outputs.candidate-commit }}
           EXPECTED_COMMIT: ${{ inputs.prepared_commit && inputs.candidate_ref || '' }}
         run: |
+          if [[ -z "$VALIDATED_HARNESS" || ! "$PREPARED_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Both the validated harness and a full package commit SHA are required." >&2
+            exit 1
+          fi
           test "$VALIDATED_HARNESS" = "$(git rev-parse HEAD)"
-          [[ "$PREPARED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
           if [ -n "$EXPECTED_COMMIT" ]; then
             test "$PREPARED_COMMIT" = "$EXPECTED_COMMIT"
           fi
