@@ -117,6 +117,7 @@ test("Retrieval-only retains its reusable and manual candidate/embedding inputs"
       "retrieval-only.yml",
       "retrieval-pr-comment.yml",
       "retrieval-pr.yml",
+      "retrieval-rust-cache.yml",
     ],
   );
   assert.deepEqual(Object.keys(jobs), [
@@ -703,9 +704,11 @@ test("the selected source is built from rust/ and exact-commit package caching b
   assert.match(rustAction, /ref: \$\{\{ inputs\.candidate_ref \}\}/);
   assert.match(rustAction, /path: candidate/);
   assert.match(rustAction, /working-directory: candidate\/rust/);
-  // PR-scoped Cargo caches are never restored by other PRs, so only the
-  // commit-bound package is cached.
-  assert.doesNotMatch(rustAction, /candidate\/rust\/target\//);
+  // Only the commit-bound package can be saved by PR jobs.
+  assert.match(
+    rustAction,
+    /Swatinem\/rust-cache@[a-f0-9]{40}[\s\S]*save-if: "false"/,
+  );
   assert.match(
     rustAction,
     /\$\{\{ inputs\.cache_namespace \}\}-package-v1-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ steps\.source\.outputs\.commit \}\}/,
