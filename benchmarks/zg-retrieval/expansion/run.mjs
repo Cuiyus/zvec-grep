@@ -252,8 +252,10 @@ export function invalidateGroupRows(rows, reason) {
   }
 }
 
-export function markdownPilotReport(report) {
-  const config = PILOT_SUITES_BY_ID[report.suite];
+export function markdownPilotReport(
+  report,
+  config = PILOT_SUITES_BY_ID[report.suite],
+) {
   assert.ok(config, `unknown pilot suite: ${report.suite}`);
   const planned = report.summary[0].planned;
   const lines = [
@@ -400,7 +402,10 @@ async function writeReport(output, report, pilot) {
       : "success";
   report.finished_at = new Date().toISOString();
   await writeJson(join(output, "report.json"), report);
-  await writeFile(join(output, "report.md"), markdownPilotReport(report));
+  await writeFile(
+    join(output, "report.md"),
+    markdownPilotReport(report, pilot.config),
+  );
 }
 
 async function runGroup(pilot, group, candidate, options, report, mcp) {
@@ -473,6 +478,15 @@ async function runGroup(pilot, group, candidate, options, report, mcp) {
     });
     const indexStart = performance.now();
     try {
+      if (process.env.ZG_LEXICAL_VARIANT && pilot.config.targetKind === "positive_units") {
+        const { lexicalArguments } = await import("../lexical/filters.mjs");
+        const extensions = group.indexGlob
+          ? [group.indexGlob.slice(1)]
+          : pilot.lock.index_selection.code_extensions;
+        ftsArgs.push(...await lexicalArguments(
+          process.env.ZG_LEXICAL_VARIANT, root, extensions,
+        ));
+      }
       const indexed = await run(
         candidate.cli,
         [
@@ -665,6 +679,7 @@ async function runGroup(pilot, group, candidate, options, report, mcp) {
           row.qa_quality_mean = summarizePilotEntity(
             row.calls,
             pilot.gold.tasks[task.id],
+            report.qa_scoring.range === "source_bytes",
           );
         }
       }
@@ -751,7 +766,7 @@ async function runGroup(pilot, group, candidate, options, report, mcp) {
   }
 }
 
-export async function main(args = process.argv.slice(2)) {
+export async function main(args = process.argv.slice(2), load = loadPilot) {
   const { values } = parseArgs({
     args,
     options: {
@@ -767,7 +782,8 @@ export async function main(args = process.argv.slice(2)) {
     values.suite && values.package && values.output,
     "requires --suite, --package and --output",
   );
-  const pilot = await loadPilot(values.suite);
+  const pilot = await load(values.suite);
+  const corpusIds = pilot.groups?.map(({ id }) => id) ?? pilotCorpusIds(pilot);
   const output = resolve(values.output);
   await mkdir(output, { recursive: false });
   const options = {
@@ -783,7 +799,7 @@ export async function main(args = process.argv.slice(2)) {
     preview: PILOT_PREVIEW,
     quality_aggregation: "mean_of_five",
     qa_gold: pilot.gold.identity,
-    qa_scoring: PILOT_QA_SCORING,
+    qa_scoring: pilot.scoring ?? PILOT_QA_SCORING,
     suite: pilot.lock.suite,
     label: pilot.config.report.title,
     model: pilot.model,
@@ -797,17 +813,17 @@ export async function main(args = process.argv.slice(2)) {
     rows: [],
     failures: [],
     index_seconds: {},
-    ...(pilot.name === "aacr" ? { source_audits: {} } : {}),
+    ...(pilot.name === "aacr" || pilot.groups ? { source_audits: {} } : {}),
     ...(options.goldStages ? { gold_stage_source_offsets: {} } : {}),
     index_counts: summarizeIndexCounts(
-      pilotCorpusIds(pilot).map((id) => ({
+      corpusIds.map((id) => ({
         id,
         entities: null,
         fragments: null,
       })),
     ),
     index_settings: summarizeIndexSettings(
-      pilotCorpusIds(pilot).map((id) => ({
+      corpusIds.map((id) => ({
         id,
         model: pilot.model,
         input_budget: null,
@@ -831,7 +847,20 @@ export async function main(args = process.argv.slice(2)) {
         )
       ).StdioClientTransport,
     };
-    if (pilot.name === "beir") {
+    if (pilot.groups) {
+      // An opt-in experiment may share one pinned checkout across queries.
+      await pilot.verifySource?.(pilot, output);
+      for (const spec of pilot.groups) {
+        try {
+          const group = await pilot.prepare(spec, output);
+          await runGroup(pilot, group, candidate, options, report, mcp);
+        } catch (error) {
+          for (const task of spec.tasks)
+            report.failures.push({ task_id: task.id, reason: error.message });
+          console.error(`${spec.id}: ${error.message}`);
+        }
+      }
+    } else if (pilot.name === "beir") {
       for (const dataset of pilot.lock.datasets) {
         let groups;
         try {
@@ -916,7 +945,7 @@ export async function main(args = process.argv.slice(2)) {
             mode: row.mode,
             repetition,
             qualification: "diagnostic",
-            useBytes: true,
+            useBytes: report.qa_scoring.range === "source_bytes",
             sourceOffsets: report.gold_stage_source_offsets[row.corpus_id],
           }),
         );

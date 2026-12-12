@@ -10,8 +10,13 @@ import { PILOT_SUITES_BY_ID } from "./config.mjs";
 const goldDirectory = fileURLToPath(new URL("./gold/", import.meta.url));
 const hashPattern = /^[a-f0-9]{64}$/;
 
-export function validatePilotGold(gold, lock, lockBytes) {
-  assert.equal(gold.schema_version, PILOT_SUITES_BY_ID[lock.suite].goldVersion);
+export function validatePilotGold(
+  gold,
+  lock,
+  lockBytes,
+  goldVersion = PILOT_SUITES_BY_ID[lock.suite].goldVersion,
+) {
+  assert.equal(gold.schema_version, goldVersion);
   assert.equal(gold.suite, lock.suite);
   assert.equal(
     gold.source_lock_sha256,
@@ -266,8 +271,8 @@ export function indexedSourceOffsets(files) {
   );
 }
 
-export function summarizePilotEntity(calls, entry) {
+export function summarizePilotEntity(calls, entry, entityByteRanges = true) {
   return summarizeDiagnosticRetrieval(calls, pilotQaTargets(entry), {
-    entityByteRanges: true,
+    entityByteRanges,
   });
 }

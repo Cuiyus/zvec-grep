@@ -1,0 +1,40 @@
+name: Lexical benchmark input checks
+on:
+  push:
+    branches: [dev/fts-lexical-508]
+    paths: ['benchmarks/zg-retrieval/lexical/**', '.github/workflows/lexical-inputs.yml']
+permissions:
+  contents: read
+jobs:
+  inputs:
+    if: github.repository == 'Cuiyus/zvec-grep'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Validate original and extra populations and scores
+        run: |
+          node --test benchmarks/zg-retrieval/test/{entity-retrieval-metrics,file-retrieval-metrics,expansion,qa-pairs,pilot-diagnostics}.test.mjs
+          node --input-type=module <<'JS'
+          import { loadExtension } from './benchmarks/zg-retrieval/lexical/run.mjs'
+          import { verifyPilotGoldSources } from './benchmarks/zg-retrieval/expansion/gold.mjs'
+          import { lexicalArguments } from './benchmarks/zg-retrieval/lexical/filters.mjs'
+          for (const name of ['quarry30','sweqa30']) {
+            const pilot = await loadExtension(name)
+            const output = process.env.RUNNER_TEMP + '/' + name
+            console.log(name, pilot.groups.length, pilot.lock.tasks.length)
+            await pilot.verifySource?.(pilot,output)
+            for (const spec of pilot.groups) {
+              const group = await pilot.prepare(spec,output)
+              await verifyPilotGoldSources(pilot.gold,group)
+              const exts = spec.indexGlob ? [spec.indexGlob.slice(1)] : pilot.lock.index_selection.code_extensions
+              const args = await lexicalArguments('ABC',group.root,exts)
+              console.log(group.id,group.tasks.length, args[1],args[3].length)
+            }
+          }
+          JS

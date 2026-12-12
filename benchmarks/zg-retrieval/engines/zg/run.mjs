@@ -379,6 +379,12 @@ async function runRepository({ suite, repo, tasks, candidate, options }) {
     });
     const started = performance.now();
     try {
+      if (process.env.ZG_LEXICAL_VARIANT) {
+        const { lexicalArguments } = await import("../../lexical/filters.mjs");
+        ftsArgs.push(...await lexicalArguments(
+          process.env.ZG_LEXICAL_VARIANT, root, protocol.index_selection.code_extensions,
+        ));
+      }
       const indexed = await runCandidate(
         candidate,
         [
