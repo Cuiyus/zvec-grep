@@ -5,7 +5,7 @@ on:
     paths: [".github/workflows/native-fts-validation.yml"]
 
 env:
-  ZVEC_SHA: f90d0a2d2b048aac94d92c1174be966dfbb65698
+  ZVEC_SHA: b4cd9fcd883c9e46e673fb48fb730e832496a7ff
 
 permissions:
   contents: read
@@ -79,3 +79,7 @@ jobs:
         run: |
           ctest --test-dir build --output-on-failure --no-tests=error \
             -R '^(code_token_filter_test|stemmer_token_filter_test|fts_query_test|lowercase_token_filter_test|fts_parser_test|tokenizer_pipeline_manager_test|fts_column_indexer_test|standard_tokenizer_test|jieba_tokenizer_test)$'
+      - name: Show focused results on the pinned revision
+        run: |
+          export GTEST_FILTER='CodeTokenFilterTest.CompoundKeepsOriginalByteOffsets:CodeTokenFilterTest.NgramsRespectUpstreamIdentifierBoundaries:FtsQueryTest.CodeExpansionsDoNotAddRequiredTerms'
+          ctest --test-dir build -V --no-tests=error -R '^(code_token_filter_test|fts_query_test)$'
