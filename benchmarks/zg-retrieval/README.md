@@ -93,9 +93,9 @@ Frozen SWE-QA20 inputs are [the source lock](data/source.lock.json), [queries](d
 
 ### Reading the reviewed scores
 
-- [Pilot schema 4](expansion/README.md#gold-and-scoring) requires exact relative paths. Quarry and DuRetrieval also retain the published-label results. Quarry runs 20 queries and uses 18 for reviewed quality means. The original queries remain unchanged.
-- **Evidence roles v1** reports direct and supporting Recall@10 separately for [six reviewed queries](metrics/evidence-roles.mjs). An implementation or passage can substitute for another member of its group. Each group gets one vote per call. The result is averaged over five calls. Only these per-question diagnostics use the groups. The original Entity scores remain available. These roles are AI judgments pending owner review.
-- **PDF review v1** keeps official page scores and adds Page Recall@10 excluding #201 and #206 (48 small or 316 full). The cited pages give total hours and an employment share for #201, and counts for #206. The questions ask about part-time hours growth and a mobility rate respectively. Other queries have not all undergone semantic review.
+- [Pilot schema 4](expansion/README.md#gold-and-scoring) requires exact relative paths for reviewed scores. Quarry and DuRetrieval also show published scores. Of 20 Quarry queries, 18 are eligible. Each metric averages only the queries it can score.
+- **Evidence roles v1** reports direct and supporting Recall@10 separately for [six queries](metrics/evidence-roles.mjs). Matching any alternative satisfies its group once per call. These AI judgments await owner review and leave Entity scores unchanged.
+- **PDF review v1** adds Page Recall@10 excluding #201 and #206 (48 small or 316 full). The [review notes](reports/pdf.mjs) explain why the cited quantities differ from those requested. Official scores are unchanged. The review covers only a subset of questions.
 
 See [SWE-QA20 design](zg-retrieval-only-sweqa20-design.md), [pilot data and scoring](expansion/README.md), [QA labels](gold/qa-pairs.md) and [matching / nDCG reference](../docs/retrieval-only-qa-reference.md) for full definitions.
 
@@ -126,7 +126,7 @@ Stage counts average each question's five observations, then sum across question
 - The runner starts its isolated daemon with `ZG_TRACE_STAGES=1` and `ZG_TRACE_PATHS` (repository-relative watched paths, without Gold labels or target coordinates). Setting only the client environment does not reconfigure an existing daemon.
 - The engine looks up paths directly and returns captures in MCP `_meta.zg_stage_trace`; CLI capture uses `[ZG_STAGE]` records on stderr. ZG writes no diagnostic files. The benchmark retains `gold-stages.json` outside the searchable corpus.
 - Stage summary schema 2 counts Gold once per question. Schema 1 accumulated target-call counts; rebuild from saved calls instead of dividing by an assumed repeat count. The old `static_top10` field kept static rules enabled and cannot be relabeled as the current RRF comparison.
-- New stage summaries record the Gold ID and checksum. After rescoring, regenerate the stage trace from captures that cover the revised paths. The viewer checks each call's targets and eligibility against the report. A mismatch or missing Gold identity on a schema 4 pilot trace makes stage coverage N/A. The retrieval scores remain available.
+- After rescoring, rebuild traces from captures covering the revised paths. The viewer checks Gold identity, targets, eligibility and `responses_sha256`, a digest of raw response hashes by query, mode and repetition. Pilot schema 4 requires this digest. Older traces without it require a matching summary in the original report. A mismatch makes stage coverage N/A and leaves retrieval scores unchanged.
 - Keep historical artifacts and identify the scorer commit when rescoring. Earlier stage range handling could overcount a following line; the current scorer uses Rust's half-open coordinates. Pilots use verified UTF-8 byte ranges; SciFact requires a complete accepted evidence group. See the [stage scorer](metrics/gold-stages.mjs) and [matching reference](../docs/retrieval-only-qa-reference.md). Rescoring is not a new retrieval run.
 
 </details>
