@@ -70,6 +70,10 @@ export async function loadPilot(
 }
 
 export function targetsForTask(pilot, task) {
+  return pilot.gold.tasks[task.id].files.map(({ path }) => ({ path }));
+}
+
+export function originalTargetsForTask(pilot, task) {
   if (pilot.config.targetKind === "qrels")
     return task.qrels.map((row) => ({ path: `docs/${row.document_id}.md` }));
   if (pilot.config.targetKind === "positive_units")
@@ -241,8 +245,6 @@ export async function prepareQuarryTask(pilot, task, directory) {
     commit: task.revision,
   };
   const root = await prepareCorpus(repo, join(directory, "corpus"));
-  const targets = [];
-  const seen = new Set();
   for (const unit of task.positive_units) {
     assert.equal(unit.revision, task.revision);
     assert.equal(unit.image_stage, "preimage");
@@ -258,10 +260,6 @@ export async function prepareQuarryTask(pilot, task, directory) {
       unit.end_line <= lines.length,
       `stale Quarry line span ${unit.path}`,
     );
-    if (!seen.has(unit.path)) {
-      targets.push({ path: unit.path });
-      seen.add(unit.path);
-    }
   }
   return {
     id: `task-${index + 1}`,
@@ -270,7 +268,7 @@ export async function prepareQuarryTask(pilot, task, directory) {
       {
         id: task.id,
         query: task.query,
-        targets,
+        targets: targetsForTask(pilot, task),
         language: task.language,
         repository: task.repository,
       },

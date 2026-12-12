@@ -25,8 +25,18 @@ import {
   summarizeRepeatedQuality,
 } from "../metrics/repetitions.mjs";
 import { aacrModelArtifactManifest, prepareAacrRepository } from "./aacr.mjs";
-import { summarizeQaRetrieval } from "../metrics/entities.mjs";
-import { QA_ENTITY_METRICS, qaPercentCell } from "../reports/zg.mjs";
+import {
+  readingCutoffs,
+  summarizeQaWithBudgets,
+  summarizeReadingBudget,
+} from "../metrics/budget.mjs";
+import {
+  QA_ENTITY_METRICS,
+  qaPercentCell,
+  budgetMarkdown,
+  evidenceMarkdown,
+} from "../reports/zg.mjs";
+import { reviewedEvidence } from "../metrics/evidence-roles.mjs";
 import {
   indexedSourceOffsets,
   pilotQaTargets,
@@ -54,6 +64,7 @@ import {
 } from "./config.mjs";
 import {
   loadPilot,
+  originalTargetsForTask,
   pilotCorpusIds,
   prepareBeirDataset,
   prepareDuRetrieval,
@@ -99,6 +110,35 @@ function measuredCallLatencies(row) {
     .map((call) => call.latency_ms);
 }
 
+// The compatibility lane uses both the published Gold and the previous
+// suffix-based File scorer. Never mix those scores into the reviewed mean.
+export function additionalPilotScores(pilot, task, calls) {
+  const pair = pilotQaTargets(pilot.gold.tasks[task.id]);
+  const original = pilot.gold.originalTasks?.[task.id];
+  const roles = reviewedEvidence(calls, task.id, pair);
+  return {
+    ...(roles ? { evidence_roles: roles } : {}),
+    reading_budget: summarizeReadingBudget(calls, pair, {
+      entityByteRanges: true,
+    }),
+    ...(original
+      ? {
+          original: {
+            quality_mean: summarizeRepeatedQuality(
+              calls,
+              originalTargetsForTask(
+                pilot,
+                pilot.lock.tasks.find((t) => t.id === task.id),
+              ),
+              { includeFileRecall: true },
+            ),
+            qa_quality_mean: summarizePilotEntity(calls, original),
+          },
+        }
+      : {}),
+  };
+}
+
 export function summarizePilotRows(
   rows,
   modes = ["hybrid", "fts", "vector"],
@@ -108,10 +148,10 @@ export function summarizePilotRows(
     const selected = rows.filter((row) => row.mode === mode);
     const valid = selected.filter((row) => row.status === "success");
     const qualityRows = selected.filter(
-      (row) => row.evaluation_role !== "lookup_control",
+      (row) => row.evaluation_role !== "lookup_control" && !row.dispute,
     );
     const qualityValid = valid.filter(
-      (row) => row.evaluation_role !== "lookup_control",
+      (row) => row.evaluation_role !== "lookup_control" && !row.dispute,
     );
     const controls = selected.filter(
       (row) => row.evaluation_role === "lookup_control",
@@ -150,7 +190,34 @@ export function summarizePilotRows(
             )
           : {}),
       },
-      ...(hasQa ? { qa_retrieval: summarizeQaRetrieval(qualityRows) } : {}),
+      ...(hasQa ? { qa_retrieval: summarizeQaWithBudgets(qualityRows) } : {}),
+      ...(valid.some((row) => row.original)
+        ? {
+            original: summarizePilotRows(
+              selected.map(
+                ({
+                  task_id,
+                  mode,
+                  status,
+                  original,
+                  calls,
+                  output_bytes,
+                  group_integrity,
+                }) => ({
+                  task_id,
+                  mode,
+                  status,
+                  calls,
+                  output_bytes,
+                  group_integrity,
+                  ...original,
+                }),
+              ),
+              [mode],
+              planned,
+            )[0],
+          }
+        : {}),
       ...(controls.length
         ? {
             lookup_control: {
@@ -228,6 +295,8 @@ function fillMissingRows(pilot, report) {
         };
         report.rows.push(row);
       }
+      const dispute = pilot.gold.tasks[task.id].dispute;
+      if (dispute) row.dispute = dispute;
       if (row.status === "pending") row.status = "failed";
       if (row.status === "failed" && row.calls.length < REPETITIONS)
         row.reason =
@@ -249,6 +318,9 @@ export function invalidateGroupRows(rows, reason) {
     delete row.items;
     delete row.quality_mean;
     delete row.qa_quality_mean;
+    delete row.reading_budget;
+    delete row.evidence_roles;
+    delete row.original;
   }
 }
 
@@ -282,7 +354,9 @@ export function markdownPilotReport(report) {
       "",
       "### File Recall and Entity diagnostics",
       "",
-      "File Recall uses the original positive paths. Entity metrics use verified source ranges. N/A means the score could not be established.",
+      report.schema_version >= 4
+        ? "File Recall requires the full relative path. Entity metrics use verified source ranges. N/A means the score could not be established."
+        : "File Recall uses the original positive paths. Entity metrics use verified source ranges. N/A means the score could not be established.",
       "",
       `| Mode | Level | ${QA_ENTITY_METRICS.map(([label]) => label).join(" | ")} |`,
       `| --- | --- | ${QA_ENTITY_METRICS.map(() => "---:").join(" | ")} |`,
@@ -308,6 +382,42 @@ export function markdownPilotReport(report) {
         `| zg-${row.mode} | Entity | ${entityScores.join(" | ")} |`,
       );
     }
+  }
+  lines.push(
+    ...budgetMarkdown(
+      report.summary.map((row) => [`zg-${row.mode}`, row.qa_retrieval]),
+    ),
+  );
+  lines.push(...evidenceMarkdown(report.rows));
+  if (report.original_qa_gold) {
+    lines.push(
+      "",
+      "### Published labels vs. reviewed labels",
+      "",
+      "Published scores use the original paths, suffix matching and all queries. Reviewed scores use exact paths and omit disputed questions from quality means. Completion and latency cover all queries.",
+      "",
+      "| Mode | Labels | Queries scored | File Hit@1 | Entity Hit@1 | Entity Recall@10 |",
+      "| --- | --- | ---: | ---: | ---: | ---: |",
+    );
+    for (const row of report.summary)
+      for (const [label, result] of [
+        ["Published", row.original],
+        ["Reviewed", row],
+      ]) {
+        const group = result?.qa_retrieval?.diagnostic;
+        const pct = (n) =>
+          Number.isFinite(n) ? `${(n * 100).toFixed(2)}%` : "N/A";
+        lines.push(
+          `| zg-${row.mode} | ${label} | ${group?.entity.metric_task_counts.recall_at_10 ?? 0}/${planned} | ${pct(result?.metrics.file_hit_at_1)} | ${pct(group?.entity.hit_at_1)} | ${pct(group?.entity.recall_at_10)} |`,
+        );
+      }
+    lines.push("");
+    for (const [id, reason] of new Map(
+      report.rows
+        .filter((row) => row.dispute)
+        .map((row) => [row.task_id, row.dispute]),
+    ))
+      lines.push(`- Disputed \`${id}\` — ${reason}`);
   }
   if (report.summary.some((row) => row.lookup_control)) {
     lines.push(
@@ -348,7 +458,10 @@ export function markdownPilotReport(report) {
   }
   lines.push(
     "",
-    config.report.note,
+    config.baseGoldVersion && !report.original_qa_gold
+      ? (config.legacyNote ??
+          "Historical report with published labels and legacy File matching.")
+      : config.report.note,
     "",
     "Each completed query/mode averages five call-level quality scores. Stable Top 10 means all five ordered public result locations match exactly. Incomplete queries are listed below and are never silently scored as zero. Output is public MCP text bytes from the fifth call; Avg RT and P50 RT cover successful calls from integrity-verified groups and exclude indexing.",
   );
@@ -371,7 +484,7 @@ export function markdownPilotReport(report) {
         callLatencies.length
       : null;
     lines.push(
-      `| ${tableCell(row.task_id)} | zg-${row.mode} | ${row.status === "success" ? (row.evaluation_role === "lookup_control" ? "✅ Scored control" : "✅ Scored") : `❌ ${tableCell(row.reason ?? row.calls.find((call) => call.error)?.error ?? "failed")}`} | ${row.quality_mean ? (row.quality_mean.ranking_repeatable ? "Yes" : "No") : "—"} | ${row.quality_mean ? `${row.quality_mean.hit_at_10_calls}/5` : "—"} | ${formatNumber(row.quality_mean?.file.hit_at_1)} | ${formatNumber(row.quality_mean?.file.hit_at_5)} | ${formatNumber(row.quality_mean?.file.hit_at_10)} | ${formatNumber(row.quality_mean?.file.rr_at_10)} | ${formatNumber(row.quality_mean?.ndcg_at_10)} | ${formatNumber(row.output_bytes == null ? null : row.output_bytes / 1024, 2)} | ${formatNumber(latencyMean, 2)} | ${formatNumber(latency, 2)} |`,
+      `| ${tableCell(row.task_id)} | zg-${row.mode} | ${row.status === "success" ? (row.dispute ? "Disputed (excluded)" : row.evaluation_role === "lookup_control" ? "✅ Scored control" : "✅ Scored") : `❌ ${tableCell(row.reason ?? row.calls.find((call) => call.error)?.error ?? "failed")}`} | ${row.quality_mean ? (row.quality_mean.ranking_repeatable ? "Yes" : "No") : "—"} | ${row.quality_mean ? `${row.quality_mean.hit_at_10_calls}/5` : "—"} | ${formatNumber(row.quality_mean?.file.hit_at_1)} | ${formatNumber(row.quality_mean?.file.hit_at_5)} | ${formatNumber(row.quality_mean?.file.hit_at_10)} | ${formatNumber(row.quality_mean?.file.rr_at_10)} | ${formatNumber(row.quality_mean?.ndcg_at_10)} | ${formatNumber(row.output_bytes == null ? null : row.output_bytes / 1024, 2)} | ${formatNumber(latencyMean, 2)} | ${formatNumber(latency, 2)} |`,
     );
   }
   lines.push("", "</details>");
@@ -589,6 +702,9 @@ async function runGroup(pilot, group, candidate, options, report, mcp) {
           let response;
           let error = null;
           let parsedItems = null;
+          let cutoffs;
+          let outputBytes;
+          let elapsed;
           try {
             response = await client.callTool(
               { name: "zvec_grep_search", arguments: args },
@@ -607,12 +723,19 @@ async function runGroup(pilot, group, candidate, options, report, mcp) {
               else
                 item.range_unverified_reason = "full_entity_range_unverified";
             }
+            outputBytes = Buffer.byteLength(parsed.text, "utf8");
             if (repetition === REPETITIONS) {
-              row.file = scoreFileRetrieval(parsed.items, task.targets);
-              row.ndcg = scoreNdcg(parsed.items, task.targets);
-              row.output_bytes = Buffer.byteLength(parsed.text, "utf8");
+              row.file = scoreFileRetrieval(parsed.items, task.targets, {
+                exactPaths: true,
+              });
+              row.ndcg = scoreNdcg(parsed.items, task.targets, {
+                exactPaths: true,
+              });
+              row.output_bytes = outputBytes;
               row.items = parsedItems;
             }
+            elapsed = performance.now() - started;
+            cutoffs = readingCutoffs(parsed, parsedItems);
           } catch (failure) {
             error = failure.message;
             response ??= {
@@ -620,7 +743,7 @@ async function runGroup(pilot, group, candidate, options, report, mcp) {
               content: [{ type: "text", text: error }],
             };
           }
-          const latency = performance.now() - started;
+          const latency = elapsed ?? performance.now() - started;
           if (options.goldStages)
             options.stageCaptures.set(
               `${task.id}/${mode}/${repetition}`,
@@ -640,6 +763,9 @@ async function runGroup(pilot, group, candidate, options, report, mcp) {
             status: error ? "failed" : "success",
             latency_ms: latency,
             items: parsedItems,
+            ...(cutoffs
+              ? { reading_cutoffs: cutoffs, visible_output_bytes: outputBytes }
+              : {}),
             raw_sha256: await fileHash(raw),
             error,
           });
@@ -661,11 +787,13 @@ async function runGroup(pilot, group, candidate, options, report, mcp) {
         if (row.status === "success") {
           row.quality_mean = summarizeRepeatedQuality(row.calls, task.targets, {
             includeFileRecall: true,
+            exactPaths: true,
           });
           row.qa_quality_mean = summarizePilotEntity(
             row.calls,
             pilot.gold.tasks[task.id],
           );
+          Object.assign(row, additionalPilotScores(pilot, task, row.calls));
         }
       }
     }
@@ -778,7 +906,11 @@ export async function main(args = process.argv.slice(2)) {
   };
   await mkdir(options.modelCache, { recursive: true });
   const report = {
-    schema_version: 3,
+    schema_version: 4,
+    reading_budget_version: 1,
+    ...(pilot.gold.originalIdentity
+      ? { original_qa_gold: pilot.gold.originalIdentity }
+      : {}),
     protocol: PILOT_PROTOCOL,
     preview: PILOT_PREVIEW,
     quality_aggregation: "mean_of_five",
@@ -915,7 +1047,7 @@ export async function main(args = process.argv.slice(2)) {
             taskId: row.task_id,
             mode: row.mode,
             repetition,
-            qualification: "diagnostic",
+            qualification: row.dispute ? "unavailable" : "diagnostic",
             useBytes: true,
             sourceOffsets: report.gold_stage_source_offsets[row.corpus_id],
           }),

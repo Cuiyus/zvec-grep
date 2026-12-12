@@ -105,6 +105,11 @@ export function compareReports(baseline, candidate, { suite } = {}) {
 
 function compareValidatedReports(baseline, candidate, before, after) {
   assert.deepEqual(baseline.qa_gold, candidate.qa_gold, "incompatible QA Gold");
+  assert.equal(
+    baseline.reading_budget_version,
+    candidate.reading_budget_version,
+    "different reading budgets",
+  );
   assert.deepEqual(
     baseline.qa_scoring,
     candidate.qa_scoring,

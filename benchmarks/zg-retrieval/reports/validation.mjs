@@ -15,15 +15,20 @@ import {
   publicQaItems,
   scoreQaRetrieval,
   summarizeRepeatedQaRetrieval,
-  summarizeQaRetrieval,
 } from "../metrics/entities.mjs";
+import {
+  summarizeQaWithBudgets,
+  summarizeReadingBudget,
+  validateReadingCutoffs,
+} from "../metrics/budget.mjs";
+import { reviewedEvidence } from "../metrics/evidence-roles.mjs";
 
 export const ZG_MODES = Object.freeze(["hybrid", "fts", "vector"]);
 const FILE_METRICS = ["hit_at_1", "hit_at_5", "hit_at_10", "rr_at_10"];
 const CATEGORIES = ["what", "where", "how", "why"];
 const key = (row) => JSON.stringify([row.task_id, row.mode]);
 
-function validateQaQualityRow(row, pair, label) {
+function validateQaQualityRow(row, pair, label, budgets) {
   assert.ok(pair, `${label}: missing frozen QA pair`);
   assert.ok(
     Array.isArray(row.qa_observations) && row.qa_observations.length === 5,
@@ -31,6 +36,13 @@ function validateQaQualityRow(row, pair, label) {
   );
   for (const [index, observation] of row.qa_observations.entries()) {
     const measurement = row.measurement_observations[index];
+    if (budgets && measurement.execution_status === "success")
+      validateReadingCutoffs(
+        observation.reading_cutoffs,
+        observation.items,
+        measurement.visible_output_bytes,
+      );
+    else assert.equal(observation.reading_cutoffs, undefined);
     assert.equal(observation.repetition, index + 1);
     for (const field of ["status", "execution_status"])
       assert.equal(
@@ -44,6 +56,19 @@ function validateQaQualityRow(row, pair, label) {
       `${label}: QA locations differ from public quality evidence`,
     );
   }
+  assert.deepEqual(row.reading_cutoffs, row.qa_observations[4].reading_cutoffs);
+  assert.deepEqual(
+    row.evidence_roles,
+    budgets
+      ? reviewedEvidence(row.qa_observations, row.task_id, pair)
+      : undefined,
+    "Changed evidence roles",
+  );
+  assert.deepEqual(
+    row.reading_budget,
+    budgets ? summarizeReadingBudget(row.qa_observations, pair) : undefined,
+    `${label}: reading budget scores differ from public evidence`,
+  );
   assert.deepEqual(
     row.qa_observations[4].items,
     publicQaItems(row.items),
@@ -294,17 +319,31 @@ export function validateZgReport(
   { suite, allowPartial = false } = {},
 ) {
   const hasQa =
+    Object.hasOwn(report, "reading_budget_version") ||
+    Object.hasOwn(report, "evidence_roles_version") ||
     Object.hasOwn(report, "qa_gold") ||
     Object.hasOwn(report, "qa_scoring") ||
     report.tasks?.some((row) =>
-      ["qa_retrieval", "qa_quality_mean", "qa_observations"].some((field) =>
-        Object.hasOwn(row, field),
-      ),
+      [
+        "qa_retrieval",
+        "qa_quality_mean",
+        "qa_observations",
+        "reading_budget",
+        "reading_cutoffs",
+        "evidence_roles",
+      ].some((field) => Object.hasOwn(row, field)),
     ) ||
     Object.values(report.modes ?? {}).some((mode) =>
       Object.hasOwn(mode, "qa_retrieval"),
     );
   if (hasQa) {
+    assert.equal(
+      report.evidence_roles_version,
+      report.reading_budget_version,
+      "Missing or mismatched diagnostic versions",
+    );
+    if (Object.hasOwn(report, "reading_budget_version"))
+      assert.equal(report.reading_budget_version, 1, "Unknown reading budget");
     assert.ok(
       suite?.qa_pairs && suite?.qa_gold && suite?.qa_scoring,
       `${label}: QA validation requires the frozen QA suite`,
@@ -475,6 +514,8 @@ export function validateZgReport(
       });
     if (invalid) {
       if (hasQa) {
+        assert.equal(row.evidence_roles, undefined);
+        assert.ok(row.reading_budget == null);
         assert.equal(
           row.qa_retrieval,
           null,
@@ -504,7 +545,12 @@ export function validateZgReport(
       invalidRows.push(row);
     } else {
       if (hasQa)
-        validateQaQualityRow(row, suite.qa_pairs[row.task_id], context);
+        validateQaQualityRow(
+          row,
+          suite.qa_pairs[row.task_id],
+          context,
+          report.reading_budget_version,
+        );
       rows.set(key(row), validateQualityRow(row, context));
     }
   }
@@ -526,7 +572,7 @@ export function validateZgReport(
     for (const mode of ZG_MODES) {
       const expected =
         report.quality_score_valid || partial
-          ? summarizeQaRetrieval(
+          ? summarizeQaWithBudgets(
               report.tasks.filter((row) => row.mode === mode),
             )
           : null;

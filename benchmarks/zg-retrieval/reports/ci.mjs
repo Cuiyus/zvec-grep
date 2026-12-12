@@ -5,9 +5,9 @@ import { summarizeFileRetrieval } from "../metrics/files.mjs";
 import { loadSuite, readJson, writeJson } from "../core/lib.mjs";
 import { summarizeMeasurements } from "../metrics/measurements.mjs";
 import { summarizeNdcg } from "../metrics/summary.mjs";
-import { summarizeQaRetrieval } from "../metrics/entities.mjs";
+import { summarizeQaWithBudgets } from "../metrics/budget.mjs";
 import { validateZgReport, ZG_MODES } from "./validation.mjs";
-import { qaRetrievalMarkdown } from "./zg.mjs";
+import { qaRetrievalMarkdown, evidenceMarkdown } from "./zg.mjs";
 import { goldStagesMarkdown } from "./gold-stages.mjs";
 import { indexSettingsMarkdown } from "./index-settings.mjs";
 import {
@@ -71,7 +71,7 @@ function resultRow(
         )
       : null,
     qa_retrieval: qaRows.some((row) => row.qa_quality_mean || row.qa_retrieval)
-      ? summarizeQaRetrieval(qaRows)
+      ? summarizeQaWithBudgets(qaRows)
       : null,
   };
 }
@@ -249,6 +249,10 @@ export async function buildCiSummary({
           hit_at_10_calls: row.quality_mean?.hit_at_10_calls ?? null,
           measurements,
           qa_quality_mean: row.qa_quality_mean ?? null,
+          ...(row.evidence_roles ? { evidence_roles: row.evidence_roles } : {}),
+          ...(zg.reading_budget_version
+            ? { reading_budget: row.reading_budget }
+            : {}),
         };
       })
       .sort(
@@ -295,7 +299,16 @@ export async function buildCiSummary({
     index_settings: indexSettings,
     ...(zg?.gold_stages ? { gold_stages: zg.gold_stages } : {}),
     ...(rows.some((row) => row.qa_retrieval)
-      ? { qa_gold: suite.qa_gold, qa_scoring: suite.qa_scoring }
+      ? {
+          qa_gold: suite.qa_gold,
+          qa_scoring: suite.qa_scoring,
+          ...(zg.reading_budget_version
+            ? {
+                reading_budget_version: zg.reading_budget_version,
+                evidence_roles_version: zg.evidence_roles_version,
+              }
+            : {}),
+        }
       : {}),
     quality_metrics: QUALITY_METRICS,
     run_url: runUrl,
@@ -362,6 +375,7 @@ export function markdownCiSummary(result) {
       result.rows.map((row) => [row.label, row.qa_retrieval]),
       result.rows[0]?.expected_questions,
     ),
+    ...evidenceMarkdown(result.tasks),
     ...goldStagesMarkdown(result.gold_stages),
   );
   if (result.tasks?.length) {

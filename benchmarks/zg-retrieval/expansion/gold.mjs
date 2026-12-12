@@ -6,12 +6,17 @@ import { inside, sha256 } from "../core/io.mjs";
 import { relativePath } from "../core/response.mjs";
 import { summarizeDiagnosticRetrieval } from "../metrics/entities.mjs";
 import { PILOT_SUITES_BY_ID } from "./config.mjs";
+import { applyCorrections, labelSources } from "./corrections.mjs";
 
 const goldDirectory = fileURLToPath(new URL("./gold/", import.meta.url));
 const hashPattern = /^[a-f0-9]{64}$/;
 
-export function validatePilotGold(gold, lock, lockBytes) {
-  assert.equal(gold.schema_version, PILOT_SUITES_BY_ID[lock.suite].goldVersion);
+export function validatePilotGold(gold, lock, lockBytes, revisedSources) {
+  const config = PILOT_SUITES_BY_ID[lock.suite];
+  assert.equal(
+    gold.schema_version,
+    config.baseGoldVersion ?? config.goldVersion,
+  );
   assert.equal(gold.suite, lock.suite);
   assert.equal(
     gold.source_lock_sha256,
@@ -25,14 +30,7 @@ export function validatePilotGold(gold, lock, lockBytes) {
 
   for (const task of lock.tasks) {
     const entry = gold.tasks[task.id];
-    const originals = new Map(
-      task.qrels
-        ? task.qrels.map(({ document_id }) => [
-            document_id,
-            { path: `docs/${document_id}.md` },
-          ])
-        : task.positive_units.map((unit) => [unit.unit_key, unit]),
-    );
+    const originals = revisedSources?.get(task.id) ?? labelSources(task);
     const expectedPaths = [
       ...new Set([...originals.values()].map(({ path }) => path)),
     ];
@@ -174,12 +172,34 @@ export async function loadPilotGold(name, lock, lockBytes) {
   const bytes = await readFile(join(goldDirectory, `${name}.json`));
   const gold = JSON.parse(bytes);
   validatePilotGold(gold, lock, lockBytes);
-  return {
+  const base = {
     identity: {
       id: `${lock.suite}-entity-v${gold.schema_version}`,
       sha256: sha256(bytes),
     },
     tasks: gold.tasks,
+  };
+  const config = PILOT_SUITES_BY_ID[lock.suite];
+  if (!config.baseGoldVersion) return base;
+  // The correction file binds the original Gold, which in turn binds the lock.
+  const patchBytes = await readFile(
+    join(goldDirectory, `corrections-${name}-v${config.goldVersion}.json`),
+  );
+  const { tasks, revisedSources } = applyCorrections(
+    base,
+    lock,
+    JSON.parse(patchBytes),
+    config.goldVersion,
+  );
+  validatePilotGold({ ...gold, tasks }, lock, lockBytes, revisedSources);
+  return {
+    identity: {
+      id: `${lock.suite}-entity-v${config.goldVersion}`,
+      sha256: sha256(patchBytes),
+    },
+    tasks,
+    originalIdentity: base.identity,
+    originalTasks: base.tasks,
   };
 }
 
@@ -189,7 +209,9 @@ export async function verifyPilotGoldSources(gold, group) {
   const root = await realpath(group.root);
   for (const task of group.tasks) {
     const entry = gold.tasks[task.id];
-    for (const file of entry.files) {
+    const original = gold.originalTasks?.[task.id];
+    const previous = original && original !== entry ? original : null;
+    for (const file of [...entry.files, ...(previous?.files ?? [])]) {
       if (!files.has(file.path)) {
         const path = await realpath(resolve(root, file.path));
         assert.ok(
@@ -218,9 +240,12 @@ export async function verifyPilotGoldSources(gold, group) {
           return line;
         });
         files.set(file.path, { bytes, lines });
+      } else {
+        assert.equal(sha256(files.get(file.path).bytes), file.sha256);
+        assert.equal(files.get(file.path).bytes.length, file.bytes);
       }
     }
-    for (const target of entry.targets) {
+    for (const target of [...entry.targets, ...(previous?.targets ?? [])]) {
       const { bytes, lines } = files.get(target.path);
       const ranges = target.evidence_sets?.flatMap((group) => group.spans) ?? [
         target,

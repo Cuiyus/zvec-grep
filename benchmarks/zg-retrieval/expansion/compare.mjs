@@ -24,11 +24,14 @@ import { QUALITY_METRICS } from "../reports/ci.mjs";
 import {
   PDF_METRICS,
   PDF_METRIC_LABELS,
+  markdownPdfReview,
   pdfComparisonIdentity,
+  pdfReviewDiagnostic,
   validatePdfReport,
 } from "../reports/pdf.mjs";
 import {
   QA_ENTITY_METRICS,
+  QA_BUDGET_METRICS,
   QA_RECALL_METRICS,
   qaPercentCell,
 } from "../reports/zg.mjs";
@@ -49,8 +52,25 @@ export const QA_DIAGNOSTICS = {
       ([, metric]) => !metric.startsWith("recall_"),
     ),
   },
-  entity: { title: "Entity retrieval", metrics: QA_ENTITY_METRICS },
+  entity: {
+    title: "Entity retrieval",
+    metrics: QA_ENTITY_METRICS,
+    optionalMetrics: QA_BUDGET_METRICS,
+  },
 };
+
+export function validateBudgetPair(pair) {
+  const scores = [pair?.baseline, pair?.candidate].flatMap((group) =>
+    QA_BUDGET_METRICS.map(
+      ([, metric]) => group?.entity?.metric_task_counts?.[metric],
+    ),
+  );
+  assert.ok(
+    scores.every((value) => value === undefined) ||
+      scores.every(Number.isSafeInteger),
+    "Both versions require the same reading budgets",
+  );
+}
 
 function diagnosticFor(row, level) {
   const group = row.qa_retrieval?.diagnostic;
@@ -130,6 +150,13 @@ export function compareCombinedResults(baseline, candidate, metadata) {
     const after = name === "sweqa" ? candidate.sweqa : candidate.pilots[name];
     assert.equal(before.status, "success", `${name}: baseline incomplete`);
     assert.equal(after.status, "success", `${name}: candidate incomplete`);
+    const version = (suite) =>
+      (name === "sweqa" ? suite : suite.report).reading_budget_version;
+    assert.equal(
+      version(before),
+      version(after),
+      `${name}: different reading budgets`,
+    );
     for (const suite of [before, after])
       assert.equal(
         name === "sweqa" ? suite.preview : suite.report.preview,
@@ -231,6 +258,7 @@ export function compareCombinedResults(baseline, candidate, metadata) {
           : ["entity"]) {
           const baseline = diagnosticFor(oldRow, level);
           const candidate = diagnosticFor(newRow, level);
+          if (level === "entity") validateBudgetPair({ baseline, candidate });
           if (baseline || candidate)
             row[`${level}_diagnostic`] = { baseline, candidate };
         }
@@ -277,6 +305,10 @@ export function compareCombinedResults(baseline, candidate, metadata) {
         suite: "pdf",
         mode,
         model: checked.baseline.model,
+        review_diagnostic: {
+          baseline: pdfReviewDiagnostic(checked.baseline, mode),
+          candidate: pdfReviewDiagnostic(checked.candidate, mode),
+        },
         metrics: Object.fromEntries(
           PDF_METRICS.map((metric) => [
             metric,
@@ -454,6 +486,7 @@ export function markdownVersionComparison(result, { traceUrl } = {}) {
           `| Mode | ${PDF_METRIC_LABELS.map(([label]) => label).join(" | ")} |`,
           `| --- | ${PDF_METRICS.map(() => "---:").join(" | ")} |`,
         );
+        const reviews = [];
         for (const mode of ["fts", "vector", "hybrid"]) {
           const row = result.rows.find(
             (item) => item.suite === suite && item.mode === mode,
@@ -461,7 +494,19 @@ export function markdownVersionComparison(result, { traceUrl } = {}) {
           lines.push(
             `| ${mode} | ${PDF_METRICS.map((metric) => comparisonCell(row?.metrics?.[metric])).join(" | ")} |`,
           );
+          const review = row?.review_diagnostic;
+          if (review)
+            reviews.push({
+              mode,
+              official: comparisonCell(row.metrics.page_recall_at_10),
+              reviewed: comparisonCell({
+                baseline: review.baseline.page_recall_at_10,
+                candidate: review.candidate.page_recall_at_10,
+              }),
+            });
         }
+        if (reviews.length === MODES.length)
+          lines.push(...markdownPdfReview(corpus.queries, reviews));
         continue;
       }
       const qa = suite === "sweqa" && hasQa;
@@ -472,6 +517,13 @@ export function markdownVersionComparison(result, { traceUrl } = {}) {
         "",
         `### ${title}`,
         "",
+        ...(suite === "quarry" &&
+        result.pilot_qa_gold?.quarry?.id === "quarry20-entity-v2"
+          ? [
+              "20 queries run. File and Entity means exclude #5 and #19 because the pinned code does not establish their premises (18/20).",
+              "",
+            ]
+          : []),
         ...(suite === "aacr" && result.aacr_scope
           ? [
               `${result.aacr_scope.run_queries} queries run per mode. The semantic means cover ${result.aacr_scope.semantic_queries} queries. Q09 is scored separately.`,
@@ -488,7 +540,7 @@ export function markdownVersionComparison(result, { traceUrl } = {}) {
         qa
           ? "**Diagnostic QA results.** Entity hits require Gold containment in the returned Entity, independently of preview. Cells show percentages. N/A means unscored or missing QA data."
           : pilotQa
-            ? "**Diagnostic Entity results.** File metrics use the original positive paths. Entity metrics use verified evidence spans or preimage functions and may cover fewer questions. N/A means unscored."
+            ? "**Diagnostic Entity results.** File metrics require exact relative paths. Entity metrics use verified source spans and may cover fewer questions. N/A means unscored."
             : "Original File metrics. File Recall and Entity evaluation data are not provided for this run and are shown as N/A.",
         "",
         `| Mode | Level | ${QA_ENTITY_METRICS.map(([label]) => label).join(" | ")} |`,
@@ -512,6 +564,34 @@ export function markdownVersionComparison(result, { traceUrl } = {}) {
                 : "N/A",
           );
           lines.push(`| ${mode} | ${label} | ${scores.join(" | ")} |`);
+        }
+      }
+      const budgetRows = result.rows.filter(
+        (row) =>
+          row.suite === suite &&
+          row.entity_diagnostic?.baseline?.entity?.[QA_BUDGET_METRICS[0][1]] !==
+            undefined,
+      );
+      if (budgetRows.length) {
+        const metrics = [["Full", "recall_at_10"], ...QA_BUDGET_METRICS];
+        lines.push(
+          "",
+          "#### Entity Recall@10 by reading budget",
+          "",
+          "Each prefix includes all MCP text bytes through the last complete source line. Parentheses show scored question counts.",
+          "",
+          "| Mode | Full | 32 KiB | 64 KiB |",
+          "| --- | ---: | ---: | ---: |",
+        );
+        for (const { mode, entity_diagnostic: pair } of budgetRows) {
+          const cells = metrics.map(([, metric]) => {
+            const count = (side) =>
+              pair[side].entity.metric_task_counts[metric];
+            const a = count("baseline"),
+              b = count("candidate");
+            return `${qaComparisonCell(pair, "entity", metric)} (${a === b ? a : a + " → " + b})`;
+          });
+          lines.push(`| ${mode} | ${cells.join(" | ")} |`);
         }
       }
       if (suite === "aacr" && result.aacr_scope) {
@@ -538,7 +618,7 @@ export function markdownVersionComparison(result, { traceUrl } = {}) {
     }
     lines.push(
       "",
-      "Original File metrics remain unchanged in the JSON and full reports. QA metrics average questions equally; original SWE-QA20 File nDCG averages repositories, while the other suites average queries. Quality scores are report-only.",
+      "QA metrics weight each scored question equally. Legacy SWE-QA20 File nDCG averages repositories. The Quarry and DuRetrieval suite reports retain the published-label scores for comparison. Quality scores are report-only.",
     );
   }
   if (result.errors.length)

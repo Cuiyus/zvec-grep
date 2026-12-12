@@ -102,6 +102,10 @@ function buildSide(side, name, definitions, repetitions) {
           "Report query differs from original query",
         );
       if (row.corpus_id) task.corpus = row.corpus_id;
+      if (row.dispute) {
+        task.qualification = "unavailable";
+        task.excludedReason = row.dispute;
+      }
     }
     const trace = side?.traces?.[name];
     if (!trace) {
@@ -135,7 +139,7 @@ function buildSide(side, name, definitions, repetitions) {
       );
       task.qualification = calls[0].qualification;
       if (task.qualification === "unavailable")
-        task.excludedReason = "Gold is not eligible for aggregate coverage.";
+        task.excludedReason ??= "Gold is not eligible for aggregate coverage.";
       // Ineligible questions retain their own trace without entering suite totals.
       const groups = summarizeGoldStages(
         calls.map((call) => ({ ...call, qualification: "diagnostic" })),

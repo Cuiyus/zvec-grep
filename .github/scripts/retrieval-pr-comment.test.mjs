@@ -100,7 +100,7 @@ const countsFor = (suite, entities = 1000, fragments = 2000) =>
     })),
   );
 
-function addPilotQa(payload, name, eligibleTasks = 1) {
+function addPilotQa(payload, name, eligibleTasks = name === "quarry" ? 18 : 1) {
   const { suite, goldVersion } = PILOT_SUITES[name];
   payload.pilot_qa_gold[name] = {
     id: `${suite}-entity-v${goldVersion}`,
@@ -156,6 +156,34 @@ const report = {
   ),
 };
 addPilotQa(report, "aacr", 6);
+
+test("publisher checks reviewed denominators and paired reading budgets", () => {
+  const value = structuredClone(report);
+  addPilotQa(value, "quarry");
+  const pair = value.rows.find((r) => r.suite === "quarry").entity_diagnostic;
+  pair.candidate.eligible_tasks = 20;
+  assert.throws(() => validateComparison(value, request), /18 undisputed/);
+  pair.candidate.eligible_tasks = 18;
+  for (const side of ["baseline", "candidate"])
+    for (const key of [
+      "entity_recall_at_10_32kib",
+      "entity_recall_at_10_64kib",
+    ]) {
+      pair[side].entity.metric_task_counts[key] = 17;
+      pair[side].entity[key] = 0.2;
+    }
+  const checked = validateComparison(value, request);
+  assert.deepEqual(
+    checked.rows.find((r) => r.suite === "quarry").entity_diagnostic,
+    pair,
+  );
+  delete pair.candidate.entity.entity_recall_at_10_64kib;
+  delete pair.candidate.entity.metric_task_counts.entity_recall_at_10_64kib;
+  assert.throws(
+    () => validateComparison(value, request),
+    /same reading budgets/,
+  );
+});
 
 function sixSuiteReport(profile = "small") {
   const value = structuredClone(report);
@@ -234,6 +262,21 @@ test("current pinned workflow requires all eighteen rows and validates PDF ident
   const x = await fixture(t);
   x.workflow = currentWorkflow;
   const value = sixSuiteReport();
+  for (const row of value.rows.filter((item) => item.suite === "pdf"))
+    row.review_diagnostic = {
+      baseline: {
+        version: 1,
+        queries: 48,
+        excluded: { 201: 0, 206: 0.5 },
+        page_recall_at_10: 0.25,
+      },
+      candidate: {
+        version: 1,
+        queries: 48,
+        excluded: { 201: 1, 206: 0.5 },
+        page_recall_at_10: 23.5 / 48,
+      },
+    };
   const checked = validateComparison(value, request, { includesPdf: true });
   assert.equal(checked.rows.length, 18);
   assert.equal(checked.pdf_identity.protocol, "vidore-v3-hr-retrieval-only-v3");
@@ -246,6 +289,11 @@ test("current pinned workflow requires all eighteen rows and validates PDF ident
   assert.match(x.messages()[0][1].body, /✅ Complete/);
   assert.match(x.messages()[0][1].body, /ViDoRe v3 HR · PDF/);
   assert.match(x.messages()[0][1].body, /Page nDCG@10/);
+  assert.match(
+    x.messages()[0][1].body,
+    /Excluding queries 201 and 206 \(48 queries\)/,
+  );
+  assert.match(x.messages()[0][1].body, /25\.00% → 48\.96%/);
   assert.match(
     x.messages()[0][1].body,
     /PDF uses one call per question and mode/,
@@ -274,6 +322,21 @@ test("current pinned workflow requires all eighteen rows and validates PDF ident
     },
     (r) => {
       r.pdf_identity.scoring.scorer_sha256 = "0".repeat(64);
+    },
+    (r) => {
+      r.pdf_identity.scoring.file_scorer_sha256 = "0".repeat(64);
+    },
+    (r) => {
+      delete r.rows[15].review_diagnostic;
+    },
+    (r) => {
+      r.rows[15].review_diagnostic.baseline.queries = 47;
+    },
+    (r) => {
+      r.rows[15].review_diagnostic.baseline.excluded[201] = 0.5;
+    },
+    (r) => {
+      r.rows[15].review_diagnostic.candidate.page_recall_at_10 = 0.5;
     },
     (r) => {
       r.pdf_identity.repetitions = 5;
@@ -1548,6 +1611,14 @@ test("trusted publisher validates and retains pilot QA comparison data", () => {
     .entity_diagnostic.candidate;
   const validated = validateComparison(payload, request);
   assert.deepEqual(validated.pilot_qa_gold, payload.pilot_qa_gold);
+  assert.equal(validated.pilot_qa_scoring.file_match, "exact_relative_path");
+  const legacy = structuredClone(payload);
+  delete legacy.pilot_qa_scoring.file_match;
+  legacy.pilot_qa_scoring.version = 2;
+  assert.throws(
+    () => validateComparison(legacy, request),
+    /Unsupported pilot QA scoring rules/,
+  );
   assert.deepEqual(
     validated.rows.find((row) => row.suite === "quarry").entity_diagnostic
       .candidate,

@@ -7,6 +7,7 @@ import {
   QA_DIAGNOSTICS,
   markdownVersionComparison,
   validateQ09Scores,
+  validateBudgetPair,
 } from "../../benchmarks/zg-retrieval/expansion/compare.mjs";
 import { QUALITY_METRICS } from "../../benchmarks/zg-retrieval/reports/ci.mjs";
 import {
@@ -14,6 +15,7 @@ import {
   PDF_MODEL,
   PDF_CORPUS_ID,
   validatePdfIdentity,
+  validatePdfReview,
 } from "../../benchmarks/zg-retrieval/reports/pdf.mjs";
 import { QA_SCORING } from "../../benchmarks/zg-retrieval/core/suite.mjs";
 import { validateIndexCounts } from "../../benchmarks/zg-retrieval/core/index-counts.mjs";
@@ -422,6 +424,17 @@ export function validateComparison(
         };
       }
       const validated = { suite, mode, model, metrics };
+      if (suite === "pdf" && row.review_diagnostic !== undefined)
+        validated.review_diagnostic = Object.fromEntries(
+          ["baseline", "candidate"].map((side) => [
+            side,
+            validatePdfReview(
+              row.review_diagnostic?.[side],
+              pdfIdentity.profile,
+              metrics.page_recall_at_10[side],
+            ),
+          ]),
+        );
       if (hasControl && suite === "aacr") {
         assert.equal(
           row.lookup_control?.task_id,
@@ -453,6 +466,13 @@ export function validateComparison(
         const planned =
           suite === "aacr" ? aacrSemanticTasks : PILOT_SUITES[suite].taskCount;
         assert.ok(diagnostic, "Missing pilot Entity diagnostic");
+        if (suite === "quarry")
+          for (const side of ["baseline", "candidate"])
+            assert.equal(
+              diagnostic[side]?.eligible_tasks,
+              18,
+              "Quarry v2 requires 18 undisputed questions",
+            );
         if (suite === "aacr")
           assert.ok(
             diagnostic.baseline != null && diagnostic.candidate != null,
@@ -473,9 +493,15 @@ export function validateComparison(
           ),
         };
       }
+      validateBudgetPair(validated.entity_diagnostic);
       rows.push(validated);
     }
   }
+  if (includesPdf)
+    assert.ok(
+      [0, 3].includes(rows.filter((row) => row.review_diagnostic).length),
+      "Incomplete PDF review diagnostics",
+    );
   // Whitelist data passed to the trusted renderer; artifact Markdown and URLs
   // are never published, interpreted as code, or used to choose the target PR.
   return {

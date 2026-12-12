@@ -16,17 +16,25 @@ import { scoreFileRetrieval } from "../metrics/files.mjs";
 import { scoreNdcg } from "../metrics/ndcg.mjs";
 import { validateSearchRoute } from "../engines/zg/parse.mjs";
 import { summarizeRepeatedQuality } from "../metrics/repetitions.mjs";
+import { validateReadingCutoffs } from "../metrics/budget.mjs";
 import {
+  LEGACY_PILOT_QA_SCORING,
   PILOT_NAMES,
   PILOT_SUITES,
   PILOT_PROTOCOL,
   PILOT_QA_SCORING,
 } from "./config.mjs";
 import { summarizePilotEntity } from "./gold.mjs";
-import { loadPilot, pilotCorpusIds, targetsForTask } from "./datasets.mjs";
+import {
+  loadPilot,
+  originalTargetsForTask,
+  pilotCorpusIds,
+  targetsForTask,
+} from "./datasets.mjs";
 import { aacrCorpusId, validateAacrSourceAudits } from "./aacr.mjs";
 import {
   markdownPilotReport,
+  additionalPilotScores,
   summarizePilotBreakdown,
   summarizePilotRows,
 } from "./run.mjs";
@@ -70,19 +78,32 @@ async function checkPilot(name, report, candidateCommit) {
       );
     }
     assert.ok(
-      [2, 3].includes(report.schema_version),
+      [2, 3, 4].includes(report.schema_version),
       "Unknown pilot report schema",
     );
-    const hasQa = report.schema_version === 3;
+    const hasQa = report.schema_version >= 3;
+    const current = report.schema_version === 4;
+    assert.equal(
+      report.reading_budget_version,
+      current ? 1 : undefined,
+      "Unknown pilot reading budget",
+    );
+    assert.deepEqual(
+      report.original_qa_gold,
+      current ? pilot.gold.originalIdentity : undefined,
+      "Original pilot Gold changed",
+    );
+    const originalTasks = pilot.gold.originalTasks ?? pilot.gold.tasks;
+    const originalIdentity = pilot.gold.originalIdentity ?? pilot.gold.identity;
     if (hasQa) {
       assert.deepEqual(
         report.qa_gold,
-        pilot.gold.identity,
+        current ? pilot.gold.identity : originalIdentity,
         "Pilot Gold changed",
       );
       assert.deepEqual(
         report.qa_scoring,
-        PILOT_QA_SCORING,
+        current ? PILOT_QA_SCORING : LEGACY_PILOT_QA_SCORING,
         "Pilot scoring rules changed",
       );
     } else {
@@ -137,10 +158,13 @@ async function checkPilot(name, report, candidateCommit) {
       );
       assert.deepEqual(
         row.targets,
-        targetsForTask(pilot, task),
+        current
+          ? targetsForTask(pilot, task)
+          : originalTargetsForTask(pilot, task),
         `changed gold ${row.task_id}`,
       );
-      const entry = pilot.gold.tasks[row.task_id];
+      const entry = (current ? pilot.gold.tasks : originalTasks)[row.task_id];
+      assert.equal(row.dispute, entry.dispute, "Changed dispute");
       if (!hasQa || row.status !== "success")
         assert.equal(
           row.qa_quality_mean,
@@ -154,6 +178,18 @@ async function checkPilot(name, report, candidateCommit) {
       );
       for (const call of row.calls) {
         assert.ok(["success", "failed"].includes(call.status));
+        if (current && call.status === "success") {
+          assert.ok(
+            Number.isSafeInteger(call.visible_output_bytes) &&
+              call.visible_output_bytes >= 0,
+            "Missing MCP byte count",
+          );
+          validateReadingCutoffs(
+            call.reading_cutoffs,
+            call.items,
+            call.visible_output_bytes,
+          );
+        } else assert.equal(call.reading_cutoffs, undefined);
         assert.ok(Number.isFinite(call.latency_ms) && call.latency_ms >= 0);
       }
       if (row.status === "success") {
@@ -172,7 +208,11 @@ async function checkPilot(name, report, candidateCommit) {
               assert.ok(
                 Number.isSafeInteger(end_byte) && end_byte > start_byte,
               );
-              const file = entry.files.find(({ path }) => item.path === path);
+              const file =
+                entry.files.find(({ path }) => item.path === path) ??
+                originalTasks[row.task_id].files.find(
+                  ({ path }) => item.path === path,
+                );
               // The file may instead be labeled by another question in the same group.
               if (file)
                 assert.ok(
@@ -186,12 +226,22 @@ async function checkPilot(name, report, candidateCommit) {
           Number.isSafeInteger(row.output_bytes) && row.output_bytes >= 0,
         );
         assert.deepEqual(row.items, row.calls[4].items);
-        assert.deepEqual(row.file, scoreFileRetrieval(row.items, row.targets));
-        assert.deepEqual(row.ndcg, scoreNdcg(row.items, row.targets));
+        if (current)
+          assert.equal(row.output_bytes, row.calls[4].visible_output_bytes);
+        const fileRules = { exactPaths: current };
+        assert.deepEqual(
+          row.file,
+          scoreFileRetrieval(row.items, row.targets, fileRules),
+        );
+        assert.deepEqual(
+          row.ndcg,
+          scoreNdcg(row.items, row.targets, fileRules),
+        );
         assert.deepEqual(
           row.quality_mean,
           summarizeRepeatedQuality(row.calls, row.targets, {
             includeFileRecall: hasQa,
+            ...fileRules,
           }),
         );
         if (hasQa)
@@ -204,6 +254,16 @@ async function checkPilot(name, report, candidateCommit) {
         if (row.calls.length < 5)
           assert.ok(typeof row.reason === "string" && row.reason.length);
       }
+      const extra =
+        current && row.status === "success"
+          ? additionalPilotScores(pilot, task, row.calls)
+          : {};
+      for (const key of ["reading_budget", "original", "evidence_roles"])
+        assert.deepEqual(
+          row[key],
+          extra[key],
+          `Changed ${key} for ${row.task_id}`,
+        );
     }
     assert.deepEqual(
       report.summary,
