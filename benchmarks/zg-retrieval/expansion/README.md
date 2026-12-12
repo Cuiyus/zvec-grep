@@ -128,14 +128,15 @@ rules; manifest hashes and Git commits identify each generated Gold version.
 Unresolved targets do not enter Entity scoring. A case without any established
 Entity target remains unscored.
 
-Each suite starts with `gold/<suite>.json`. A versioned correction file binds
-the original manifest SHA-256 and records each reason. The runner verifies
+Each suite starts with `gold/<suite>.json`. Each correction file records
+its reasons and pins the preceding version by SHA-256. The runner verifies
 the original and revised source ranges before indexing. Reports retain both
 identities. Review notes and source licenses remain separate.
 
 | Correction | Decision and scope |
 | --- | --- |
 | [Quarry v2](gold/corrections-quarry-v2.json) | Add API evidence for #2 and #3. For #15 replace the entry error with the `ModuleNotFoundError` constructor and its call in `Compilation.js`. Exclude #5 and #19 from reviewed quality and stage means. The pinned loop assumes 0-RTT and the receiver reads a length without checking for zero. |
+| [Quarry v3](gold/corrections-quarry-v3.json) | For #2 add the stored callback type at [`client.dialer`](https://github.com/quic-go/quic-go/blob/63c9272bf419e7bf47b579c80cf6353cbb7243c0/http3/client.go#L40). For #3 score only the [`RoundTripper`](https://github.com/quic-go/quic-go/blob/d4293fb274084bc8fda54d39941c1856cf00d3ed/http3/roundtrip.go#L22-L23) and [`Dial`](https://github.com/quic-go/quic-go/blob/d4293fb274084bc8fda54d39941c1856cf00d3ed/http3/roundtrip.go#L49-L52) API comments and declarations. The seven implementation functions remain in the published results. |
 | [DuRetrieval v2](gold/corrections-duretrieval-v2.json) | Retain all published File positives. Passage `a2635150…` does not name the school, so its address is unresolved for Entity scoring. Add passage `1daf2905…` to both levels because it defines both damage terms. This targeted addition came from saved results and requires independent owner review. |
 
 The same calls supply the published and reviewed results. The published column
@@ -164,7 +165,9 @@ BEIR has 22 verified Entity targets. The cited abstracts for SciFact claims
 claim-specific evidence. These cases still count for File and are unscored at
 Entity level. DuRetrieval has 48 verified answer ranges. All ten questions have
 Entity Gold. Quarry keeps all 107 published functions in the original manifest.
-The v2 projection contains 111 ranges, of which 108 enter the 18-query mean.
+Quarry v3 has 105 ranges, of which 102 enter the 18-query mean. Historical
+v2 reports keep their 111 ranges (108 eligible). Compare runs using the
+same Gold version and checksum.
 
 SciFact preserves every original evidence group: claim `436` accepts sentence
 `1` or `2`; `1274` accepts both `4` and `5`, or `7`. Claim `137` requires `7`
