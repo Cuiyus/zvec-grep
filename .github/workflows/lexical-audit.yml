@@ -1,0 +1,46 @@
+name: Verify paired FTS results
+on:
+  push:
+    branches: [dev/fts-lexical-508]
+    paths: ['.github/workflows/lexical-audit.yml', 'benchmarks/zg-retrieval/lexical/audit.py']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    if: github.repository == 'Cuiyus/zvec-grep'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      INITIAL: '48935249128'
+      PAIRS: '48936880935'
+      TARBALL_SHA: b39d33bbf97dc149d8b88c59620909df85d74ebc4d10a6d9e718bfb295377ff1
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Wait for complete suites
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for run in "$INITIAL" "$PAIRS"; do
+            while true; do
+              status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '.conclusion // .status')
+              case "$status" in
+                success) break ;;
+                queued|in_progress|waiting|pending) sleep 30 ;;
+                *) echo "Run $run ended with $status"; exit 1 ;;
+              esac
+            done
+          done
+      - name: Verify digests, effective filters, corpus counts and paired targets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 benchmarks/zg-retrieval/lexical/audit.py "$RUNNER_TEMP/tables" "$INITIAL" "$PAIRS"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: paired-tables
+          path: ${{ runner.temp }}/tables/
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true
