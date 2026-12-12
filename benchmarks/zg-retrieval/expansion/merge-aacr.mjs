@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { repositorySlug } from "../core/corpus.mjs";
 import { objectHash, readJson, sha256 } from "../core/io.mjs";
 import { readStageTrace } from "../core/gold-stage-capture.mjs";
 import { summarizeIndexCounts } from "../core/index-counts.mjs";
 import { summarizeIndexSettings } from "../core/index-settings.mjs";
+import {
+  parseVisibleResponse,
+  validateSearchRoute,
+} from "../engines/zg/parse.mjs";
 import { summarizeGoldStages } from "../metrics/gold-stages.mjs";
+import { rankedLocations } from "../metrics/repetitions.mjs";
 import { writeGoldStages } from "../reports/gold-stages.mjs";
 import {
   AACR_SHARDS,
@@ -22,8 +28,43 @@ import {
   createPilotReport,
   fillMissingRows,
   pilotStageCalls,
+  searchArguments,
   writeReport,
 } from "./run.mjs";
+
+function verifyCall({ request, response }, task, row, call, name) {
+  // Each runner has its own absolute path. The checkout name is deterministic.
+  const root = request?.arguments?.root;
+  assert.ok(
+    typeof root === "string" &&
+      isAbsolute(root) &&
+      basename(root) === repositorySlug(task.repository),
+    `wrong AACR corpus: ${name}`,
+  );
+  assert.deepEqual(
+    request,
+    {
+      name: "zvec_grep_search",
+      arguments: searchArguments(task, root, row.mode),
+    },
+    `wrong AACR request: ${name}`,
+  );
+  if (call.status !== "success") return;
+  assert.notEqual(response?.isError, true, `AACR product error: ${name}`);
+  const parsed = parseVisibleResponse(response);
+  validateSearchRoute(parsed.items, row.mode);
+  assert.deepEqual(
+    rankedLocations(call.items),
+    rankedLocations(parsed.items),
+    `wrong AACR ranking: ${name}`,
+  );
+  if (row.status === "success" && call === row.calls.at(-1))
+    assert.equal(
+      row.output_bytes,
+      Buffer.byteLength(parsed.text),
+      `wrong AACR output size: ${name}`,
+    );
+}
 
 async function readShard(root, shard, pilot, commit, capture) {
   const directory = join(root, "merge");
@@ -53,10 +94,12 @@ async function readShard(root, shard, pilot, commit, capture) {
         call.raw_sha256,
         `changed AACR evidence: ${name}`,
       );
+      const evidence = JSON.parse(bytes);
+      verifyCall(evidence, task, row, call, name);
       if (capture)
         captures.set(
           `${task.id}/${row.mode}/${call.repetition}`,
-          readStageTrace(JSON.parse(bytes).response),
+          readStageTrace(evidence.response),
         );
     }
   }
@@ -106,6 +149,10 @@ export async function mergeAacr(input, output, commit, capture = false) {
   const stages = [];
   for (const shard of AACR_SHARDS) {
     const selected = selectAacrShard(pilot, shard);
+    const failShard = (reason) => {
+      for (const task of selected.lock.tasks)
+        report.failures.push({ task_id: task.id, reason });
+    };
     try {
       const { part, calls } = await readShard(
         join(input, shard),
@@ -137,9 +184,12 @@ export async function mergeAacr(input, output, commit, capture = false) {
       report.source_audits = audits;
       Object.assign(report.index_seconds, part.index_seconds);
       report.rows.push(...part.rows);
-      report.failures.push(...part.failures);
+      for (const failure of part.failures) {
+        if (failure.task_id === "suite") failShard(failure.reason);
+        else report.failures.push(failure);
+      }
       if (part.status === "failed" && !part.failures.length)
-        report.failures.push({ task_id: "suite", reason: `${shard} failed` });
+        failShard(`${shard} failed`);
       if (calls) {
         stages.push(...calls);
         Object.assign(
@@ -148,9 +198,7 @@ export async function mergeAacr(input, output, commit, capture = false) {
         );
       }
     } catch (error) {
-      const reason = `${shard}: ${error.message}`;
-      for (const task of selected.lock.tasks)
-        report.failures.push({ task_id: task.id, reason });
+      failShard(`${shard}: ${error.message}`);
     }
   }
   // Preserve the full denominator and diagnose missing shards as unknown.

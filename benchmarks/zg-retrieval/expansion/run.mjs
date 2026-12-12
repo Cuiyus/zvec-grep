@@ -234,7 +234,7 @@ export function fillMissingRows(pilot, report) {
       }
       if (row.status === "pending") row.status = "failed";
       if (row.status === "failed" && row.calls.length < REPETITIONS)
-        row.reason =
+        row.reason ??=
           report.failures.find(
             (item) => item.task_id === task.id || item.task_id === "suite",
           )?.reason ?? "run stopped before this query";
