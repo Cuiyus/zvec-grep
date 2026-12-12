@@ -11,7 +11,6 @@ export const PILOT_QA_SCORING = Object.freeze({
   version: 3,
   file_match: "exact_relative_path",
   evidence_roles_version: 1,
-  reading_budget_version: 1,
 });
 export const PILOT_FILE_RECALL_METRICS = [1, 5, 10].map(
   (k) => `file_recall_at_${k}`,

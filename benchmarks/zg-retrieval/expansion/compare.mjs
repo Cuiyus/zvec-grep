@@ -31,7 +31,6 @@ import {
 } from "../reports/pdf.mjs";
 import {
   QA_ENTITY_METRICS,
-  QA_BUDGET_METRICS,
   QA_RECALL_METRICS,
   qaPercentCell,
 } from "../reports/zg.mjs";
@@ -52,25 +51,8 @@ export const QA_DIAGNOSTICS = {
       ([, metric]) => !metric.startsWith("recall_"),
     ),
   },
-  entity: {
-    title: "Entity retrieval",
-    metrics: QA_ENTITY_METRICS,
-    optionalMetrics: QA_BUDGET_METRICS,
-  },
+  entity: { title: "Entity retrieval", metrics: QA_ENTITY_METRICS },
 };
-
-export function validateBudgetPair(pair) {
-  const scores = [pair?.baseline, pair?.candidate].flatMap((group) =>
-    QA_BUDGET_METRICS.map(
-      ([, metric]) => group?.entity?.metric_task_counts?.[metric],
-    ),
-  );
-  assert.ok(
-    scores.every((value) => value === undefined) ||
-      scores.every(Number.isSafeInteger),
-    "Both versions require the same reading budgets",
-  );
-}
 
 function diagnosticFor(row, level) {
   const group = row.qa_retrieval?.diagnostic;
@@ -150,13 +132,6 @@ export function compareCombinedResults(baseline, candidate, metadata) {
     const after = name === "sweqa" ? candidate.sweqa : candidate.pilots[name];
     assert.equal(before.status, "success", `${name}: baseline incomplete`);
     assert.equal(after.status, "success", `${name}: candidate incomplete`);
-    const version = (suite) =>
-      (name === "sweqa" ? suite : suite.report).reading_budget_version;
-    assert.equal(
-      version(before),
-      version(after),
-      `${name}: different reading budgets`,
-    );
     for (const suite of [before, after])
       assert.equal(
         name === "sweqa" ? suite.preview : suite.report.preview,
@@ -258,7 +233,6 @@ export function compareCombinedResults(baseline, candidate, metadata) {
           : ["entity"]) {
           const baseline = diagnosticFor(oldRow, level);
           const candidate = diagnosticFor(newRow, level);
-          if (level === "entity") validateBudgetPair({ baseline, candidate });
           if (baseline || candidate)
             row[`${level}_diagnostic`] = { baseline, candidate };
         }
@@ -564,34 +538,6 @@ export function markdownVersionComparison(result, { traceUrl } = {}) {
                 : "N/A",
           );
           lines.push(`| ${mode} | ${label} | ${scores.join(" | ")} |`);
-        }
-      }
-      const budgetRows = result.rows.filter(
-        (row) =>
-          row.suite === suite &&
-          row.entity_diagnostic?.baseline?.entity?.[QA_BUDGET_METRICS[0][1]] !==
-            undefined,
-      );
-      if (budgetRows.length) {
-        const metrics = [["Full", "recall_at_10"], ...QA_BUDGET_METRICS];
-        lines.push(
-          "",
-          "#### Entity Recall@10 by reading budget",
-          "",
-          "Each prefix includes all MCP text bytes through the last complete source line. Parentheses show scored question counts.",
-          "",
-          "| Mode | Full | 32 KiB | 64 KiB |",
-          "| --- | ---: | ---: | ---: |",
-        );
-        for (const { mode, entity_diagnostic: pair } of budgetRows) {
-          const cells = metrics.map(([, metric]) => {
-            const count = (side) =>
-              pair[side].entity.metric_task_counts[metric];
-            const a = count("baseline"),
-              b = count("candidate");
-            return `${qaComparisonCell(pair, "entity", metric)} (${a === b ? a : a + " → " + b})`;
-          });
-          lines.push(`| ${mode} | ${cells.join(" | ")} |`);
         }
       }
       if (suite === "aacr" && result.aacr_scope) {

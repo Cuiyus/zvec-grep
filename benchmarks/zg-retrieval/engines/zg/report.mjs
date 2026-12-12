@@ -38,12 +38,8 @@ import {
   qaEligibility,
   scoreQaRetrieval,
   summarizeRepeatedQaRetrieval,
+  summarizeQaRetrieval,
 } from "../../metrics/entities.mjs";
-import {
-  readingCutoffs,
-  summarizeQaWithBudgets,
-  summarizeReadingBudget,
-} from "../../metrics/budget.mjs";
 import { reviewedEvidence } from "../../metrics/evidence-roles.mjs";
 
 async function findRuns(directory) {
@@ -395,13 +391,8 @@ export async function aggregate(directory, { expectedTasks } = {}) {
             "utf8",
           );
         score = scoreResponse(response, suite.gold[call.task_id]);
-        if (score.execution_status === "success") {
+        if (score.execution_status === "success")
           validateSearchRoute(score.items, call.mode);
-          score.reading_cutoffs = readingCutoffs({
-            text: response.content[0].text,
-            items: score.items,
-          });
-        }
       } catch (error) {
         callInvalid.push(error.message);
         score = {};
@@ -554,10 +545,6 @@ export async function aggregate(directory, { expectedTasks } = {}) {
         ...qualityRow,
         ...(roles ? { evidence_roles: roles } : {}),
         quality_mean: qualityMean,
-        reading_budget: summarizeReadingBudget(
-          repeats,
-          suite.qa_pairs[row.task_id],
-        ),
         qa_quality_mean:
           invalidRepeat || repeats.length !== suite.protocol.repetitions
             ? null
@@ -579,9 +566,6 @@ export async function aggregate(directory, { expectedTasks } = {}) {
         })),
         qa_observations: repeats.map((item) => ({
           repetition: item.repetition,
-          ...(item.reading_cutoffs
-            ? { reading_cutoffs: item.reading_cutoffs }
-            : {}),
           status: item.status,
           execution_status: item.execution_status,
           items: publicQaItems(item.items ?? []),
@@ -638,7 +622,7 @@ export async function aggregate(directory, { expectedTasks } = {}) {
               : null,
           ndcg: partialScoreable && rows.length ? summarizeNdcg(rows) : null,
           qa_retrieval: partialScoreable
-            ? summarizeQaWithBudgets(quality.filter((row) => row.mode === mode))
+            ? summarizeQaRetrieval(quality.filter((row) => row.mode === mode))
             : null,
           ranking_repeatable_tasks: rows.filter(
             (row) => row.ranking_repeatable === true,
@@ -652,7 +636,6 @@ export async function aggregate(directory, { expectedTasks } = {}) {
   );
   const report = {
     schema_version: 7,
-    reading_budget_version: 1,
     evidence_roles_version: 1,
     file_retrieval_contract: FILE_RETRIEVAL_CONTRACT,
     preview: suite.protocol.preview,

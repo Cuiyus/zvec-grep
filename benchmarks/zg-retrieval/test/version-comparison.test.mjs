@@ -544,35 +544,6 @@ test("AACR version comparisons require equal source and local model identities",
   assert.throws(compare, /Missing AACR source audits/);
 });
 
-test("paired budget tables preserve counts and refuse different protocols", () => {
-  const before = result(baseSha),
-    after = result(headSha);
-  for (const run of [before, after]) {
-    run.sweqa.reading_budget_version = 1;
-    const entity = {
-      recall_at_10: 0.75,
-      entity_recall_at_10_32kib: run === before ? 0.1 : 0.2,
-      entity_recall_at_10_64kib: 0.4,
-    };
-    entity.metric_task_counts = Object.fromEntries(
-      Object.keys(entity).map((k) => [k, run === before ? 16 : 17]),
-    );
-    run.sweqa.rows[0].qa_retrieval = {
-      diagnostic: { eligible_tasks: 17, entity },
-    };
-  }
-  const markdown = markdownVersionComparison(
-    compareCombinedResults(before, after, metadata),
-  );
-  assert.match(markdown, /Full \| 32 KiB \| 64 KiB/);
-  assert.match(markdown, /10\.00% → 20\.00% \(16 → 17\)/);
-  delete before.sweqa.reading_budget_version;
-  assert.throws(
-    () => compareCombinedResults(before, after, metadata),
-    /different reading budgets/,
-  );
-});
-
 test("File and Entity diagnostics retain their own scores and question counts", () => {
   const before = result(baseSha);
   const after = result(headSha);

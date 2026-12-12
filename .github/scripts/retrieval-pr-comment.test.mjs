@@ -157,32 +157,20 @@ const report = {
 };
 addPilotQa(report, "aacr", 6);
 
-test("publisher checks reviewed denominators and paired reading budgets", () => {
+test("publisher requires 18 undisputed Quarry questions on both sides", () => {
   const value = structuredClone(report);
   addPilotQa(value, "quarry");
   const pair = value.rows.find((r) => r.suite === "quarry").entity_diagnostic;
-  pair.candidate.eligible_tasks = 20;
-  assert.throws(() => validateComparison(value, request), /18 undisputed/);
-  pair.candidate.eligible_tasks = 18;
-  for (const side of ["baseline", "candidate"])
-    for (const key of [
-      "entity_recall_at_10_32kib",
-      "entity_recall_at_10_64kib",
-    ]) {
-      pair[side].entity.metric_task_counts[key] = 17;
-      pair[side].entity[key] = 0.2;
-    }
   const checked = validateComparison(value, request);
   assert.deepEqual(
     checked.rows.find((r) => r.suite === "quarry").entity_diagnostic,
     pair,
   );
-  delete pair.candidate.entity.entity_recall_at_10_64kib;
-  delete pair.candidate.entity.metric_task_counts.entity_recall_at_10_64kib;
-  assert.throws(
-    () => validateComparison(value, request),
-    /same reading budgets/,
-  );
+  for (const side of ["baseline", "candidate"]) {
+    pair[side].eligible_tasks = 20;
+    assert.throws(() => validateComparison(value, request), /18 undisputed/);
+    pair[side].eligible_tasks = 18;
+  }
 });
 
 function sixSuiteReport(profile = "small") {

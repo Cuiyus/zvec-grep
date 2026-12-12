@@ -15,39 +15,6 @@ export const QA_ENTITY_METRICS = [
   ["nDCG@10", "ndcg_at_10"],
 ];
 
-export const QA_BUDGET_METRICS = [
-  ["32 KiB", "entity_recall_at_10_32kib"],
-  ["64 KiB", "entity_recall_at_10_64kib"],
-];
-
-export function budgetMarkdown(entries) {
-  if (
-    !entries.some(
-      ([, qa]) =>
-        qa?.diagnostic?.entity?.[QA_BUDGET_METRICS[0][1]] !== undefined,
-    )
-  )
-    return [];
-  const metrics = [["Full", "recall_at_10"], ...QA_BUDGET_METRICS];
-  return [
-    "",
-    "### Entity Recall@10 by reading budget",
-    "",
-    "Diagnostic means use the same rankings. Prefixes count all UTF-8 MCP text bytes and only complete source lines. Counts show questions scored per metric.",
-    "",
-    "| Mode | Full | 32 KiB | 64 KiB |",
-    "| --- | ---: | ---: | ---: |",
-    ...entries.map(([arm, qa]) => {
-      const group = qa?.diagnostic;
-      const cells = metrics.map(
-        ([, key]) =>
-          `${qaPercentCell(group?.entity, key, group?.eligible_tasks)} (${group?.entity?.metric_task_counts?.[key] ?? 0})`,
-      );
-      return `| ${arm} | ${cells.join(" | ")} |`;
-    }),
-  ];
-}
-
 export function evidenceMarkdown(rows = []) {
   const reviewed = rows.filter((row) => row.evidence_roles);
   if (!reviewed.length) return [];
@@ -137,7 +104,6 @@ export function qaRetrievalMarkdown(entries, expectedQuestions) {
       "</details>",
     );
   lines.push(
-    ...budgetMarkdown(entries),
     "",
     ...entries
       .filter(([, qa]) => qa)

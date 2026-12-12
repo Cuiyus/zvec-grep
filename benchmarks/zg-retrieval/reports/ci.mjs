@@ -5,7 +5,7 @@ import { summarizeFileRetrieval } from "../metrics/files.mjs";
 import { loadSuite, readJson, writeJson } from "../core/lib.mjs";
 import { summarizeMeasurements } from "../metrics/measurements.mjs";
 import { summarizeNdcg } from "../metrics/summary.mjs";
-import { summarizeQaWithBudgets } from "../metrics/budget.mjs";
+import { summarizeQaRetrieval } from "../metrics/entities.mjs";
 import { validateZgReport, ZG_MODES } from "./validation.mjs";
 import { qaRetrievalMarkdown, evidenceMarkdown } from "./zg.mjs";
 import { goldStagesMarkdown } from "./gold-stages.mjs";
@@ -71,7 +71,7 @@ function resultRow(
         )
       : null,
     qa_retrieval: qaRows.some((row) => row.qa_quality_mean || row.qa_retrieval)
-      ? summarizeQaWithBudgets(qaRows)
+      ? summarizeQaRetrieval(qaRows)
       : null,
   };
 }
@@ -250,9 +250,6 @@ export async function buildCiSummary({
           measurements,
           qa_quality_mean: row.qa_quality_mean ?? null,
           ...(row.evidence_roles ? { evidence_roles: row.evidence_roles } : {}),
-          ...(zg.reading_budget_version
-            ? { reading_budget: row.reading_budget }
-            : {}),
         };
       })
       .sort(
@@ -302,11 +299,8 @@ export async function buildCiSummary({
       ? {
           qa_gold: suite.qa_gold,
           qa_scoring: suite.qa_scoring,
-          ...(zg.reading_budget_version
-            ? {
-                reading_budget_version: zg.reading_budget_version,
-                evidence_roles_version: zg.evidence_roles_version,
-              }
+          ...(zg.evidence_roles_version
+            ? { evidence_roles_version: zg.evidence_roles_version }
             : {}),
         }
       : {}),

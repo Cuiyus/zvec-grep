@@ -25,15 +25,10 @@ import {
   summarizeRepeatedQuality,
 } from "../metrics/repetitions.mjs";
 import { aacrModelArtifactManifest, prepareAacrRepository } from "./aacr.mjs";
-import {
-  readingCutoffs,
-  summarizeQaWithBudgets,
-  summarizeReadingBudget,
-} from "../metrics/budget.mjs";
+import { summarizeQaRetrieval } from "../metrics/entities.mjs";
 import {
   QA_ENTITY_METRICS,
   qaPercentCell,
-  budgetMarkdown,
   evidenceMarkdown,
 } from "../reports/zg.mjs";
 import { reviewedEvidence } from "../metrics/evidence-roles.mjs";
@@ -118,9 +113,6 @@ export function additionalPilotScores(pilot, task, calls) {
   const roles = reviewedEvidence(calls, task.id, pair);
   return {
     ...(roles ? { evidence_roles: roles } : {}),
-    reading_budget: summarizeReadingBudget(calls, pair, {
-      entityByteRanges: true,
-    }),
     ...(original
       ? {
           original: {
@@ -190,7 +182,7 @@ export function summarizePilotRows(
             )
           : {}),
       },
-      ...(hasQa ? { qa_retrieval: summarizeQaWithBudgets(qualityRows) } : {}),
+      ...(hasQa ? { qa_retrieval: summarizeQaRetrieval(qualityRows) } : {}),
       ...(valid.some((row) => row.original)
         ? {
             original: summarizePilotRows(
@@ -318,7 +310,6 @@ export function invalidateGroupRows(rows, reason) {
     delete row.items;
     delete row.quality_mean;
     delete row.qa_quality_mean;
-    delete row.reading_budget;
     delete row.evidence_roles;
     delete row.original;
   }
@@ -383,11 +374,6 @@ export function markdownPilotReport(report) {
       );
     }
   }
-  lines.push(
-    ...budgetMarkdown(
-      report.summary.map((row) => [`zg-${row.mode}`, row.qa_retrieval]),
-    ),
-  );
   lines.push(...evidenceMarkdown(report.rows));
   if (report.original_qa_gold) {
     lines.push(
@@ -702,9 +688,7 @@ async function runGroup(pilot, group, candidate, options, report, mcp) {
           let response;
           let error = null;
           let parsedItems = null;
-          let cutoffs;
           let outputBytes;
-          let elapsed;
           try {
             response = await client.callTool(
               { name: "zvec_grep_search", arguments: args },
@@ -734,8 +718,6 @@ async function runGroup(pilot, group, candidate, options, report, mcp) {
               row.output_bytes = outputBytes;
               row.items = parsedItems;
             }
-            elapsed = performance.now() - started;
-            cutoffs = readingCutoffs(parsed, parsedItems);
           } catch (failure) {
             error = failure.message;
             response ??= {
@@ -743,7 +725,7 @@ async function runGroup(pilot, group, candidate, options, report, mcp) {
               content: [{ type: "text", text: error }],
             };
           }
-          const latency = elapsed ?? performance.now() - started;
+          const latency = performance.now() - started;
           if (options.goldStages)
             options.stageCaptures.set(
               `${task.id}/${mode}/${repetition}`,
@@ -763,9 +745,7 @@ async function runGroup(pilot, group, candidate, options, report, mcp) {
             status: error ? "failed" : "success",
             latency_ms: latency,
             items: parsedItems,
-            ...(cutoffs
-              ? { reading_cutoffs: cutoffs, visible_output_bytes: outputBytes }
-              : {}),
+            visible_output_bytes: outputBytes,
             raw_sha256: await fileHash(raw),
             error,
           });
@@ -907,7 +887,6 @@ export async function main(args = process.argv.slice(2)) {
   await mkdir(options.modelCache, { recursive: true });
   const report = {
     schema_version: 4,
-    reading_budget_version: 1,
     ...(pilot.gold.originalIdentity
       ? { original_qa_gold: pilot.gold.originalIdentity }
       : {}),

@@ -21,10 +21,6 @@ import { summarizeMeasurements } from "../metrics/measurements.mjs";
 import { summarizeNdcg } from "../metrics/summary.mjs";
 import { scoreNdcg } from "../metrics/ndcg.mjs";
 import { summarizeRepeatedQuality } from "../metrics/repetitions.mjs";
-import {
-  summarizeReadingBudget,
-  summarizeQaWithBudgets,
-} from "../metrics/budget.mjs";
 import { reviewedEvidence } from "../metrics/evidence-roles.mjs";
 import {
   publicQaItems,
@@ -310,32 +306,42 @@ test("CI exposes diagnostic QA scores and denominators while formal scores remai
   assert.deepEqual(result.quality_metrics, QUALITY_METRICS);
 });
 
-test("CI recomputes reading budgets and evidence roles and rejects unversioned scores", async () => {
-  const report = withQa();
-  report.reading_budget_version = report.evidence_roles_version = 1;
+function withEvidenceRoles(report) {
+  report.evidence_roles_version = 1;
   for (const row of report.tasks) {
     const pair = suite.qa_pairs[row.task_id];
-    const ends = row.items.map((item) => item.range.end_line);
-    row.reading_cutoffs = { 32768: ends, 65536: ends };
-    for (const observation of row.qa_observations)
-      observation.reading_cutoffs = row.reading_cutoffs;
-    row.reading_budget = summarizeReadingBudget(row.qa_observations, pair);
     const roles = reviewedEvidence(row.qa_observations, row.task_id, pair);
     if (roles) row.evidence_roles = roles;
   }
-  for (const mode of ZG_MODES)
-    report.modes[mode].qa_retrieval = summarizeQaWithBudgets(
-      report.tasks.filter((row) => row.mode === mode),
-    );
+  return report;
+}
+
+test("SWE reports with optional evidence roles compare with older QA reports", () => {
+  const baseline = withQa();
+  const candidate = withEvidenceRoles(clone(baseline));
+  assert.deepEqual(
+    compareReports(baseline, candidate, { suite }),
+    compareReports(baseline, baseline, { suite }),
+  );
+});
+
+test("CI recomputes evidence roles and rejects unversioned or unknown diagnostics", async () => {
+  const report = withEvidenceRoles(withQa());
   const valid = await buildCiSummary({ zg: report });
   assert.equal(valid.status, "success", valid.errors.join("\n"));
+  assert.equal(valid.evidence_roles_version, 1);
   assert.match(markdownCiSummary(valid), /Reviewed evidence groups/);
-  assert.match(markdownCiSummary(valid), /32 KiB/);
+  const unversioned = clone(report);
+  delete unversioned.evidence_roles_version;
+  assertUnavailable(await buildCiSummary({ zg: unversioned }));
+  assertUnavailable(
+    await buildCiSummary({ zg: { ...report, evidence_roles_version: 2 } }),
+  );
   const row = report.tasks.find((row) => row.evidence_roles);
   row.evidence_roles.direct_recall_at_10 = -1;
   assert.match(
     (await buildCiSummary({ zg: report })).errors[0],
-    /Changed evidence roles/,
+    /changed evidence roles/,
   );
   const legacy = zgReport();
   legacy.tasks[0].evidence_roles = { tampered: true };

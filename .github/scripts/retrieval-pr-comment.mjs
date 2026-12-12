@@ -7,7 +7,6 @@ import {
   QA_DIAGNOSTICS,
   markdownVersionComparison,
   validateQ09Scores,
-  validateBudgetPair,
 } from "../../benchmarks/zg-retrieval/expansion/compare.mjs";
 import { QUALITY_METRICS } from "../../benchmarks/zg-retrieval/reports/ci.mjs";
 import {
@@ -493,7 +492,6 @@ export function validateComparison(
           ),
         };
       }
-      validateBudgetPair(validated.entity_diagnostic);
       rows.push(validated);
     }
   }

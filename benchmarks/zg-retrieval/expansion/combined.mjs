@@ -16,7 +16,6 @@ import { scoreFileRetrieval } from "../metrics/files.mjs";
 import { scoreNdcg } from "../metrics/ndcg.mjs";
 import { validateSearchRoute } from "../engines/zg/parse.mjs";
 import { summarizeRepeatedQuality } from "../metrics/repetitions.mjs";
-import { validateReadingCutoffs } from "../metrics/budget.mjs";
 import {
   LEGACY_PILOT_QA_SCORING,
   PILOT_NAMES,
@@ -83,11 +82,6 @@ async function checkPilot(name, report, candidateCommit) {
     );
     const hasQa = report.schema_version >= 3;
     const current = report.schema_version === 4;
-    assert.equal(
-      report.reading_budget_version,
-      current ? 1 : undefined,
-      "Unknown pilot reading budget",
-    );
     assert.deepEqual(
       report.original_qa_gold,
       current ? pilot.gold.originalIdentity : undefined,
@@ -178,18 +172,12 @@ async function checkPilot(name, report, candidateCommit) {
       );
       for (const call of row.calls) {
         assert.ok(["success", "failed"].includes(call.status));
-        if (current && call.status === "success") {
+        if (current && call.status === "success")
           assert.ok(
             Number.isSafeInteger(call.visible_output_bytes) &&
               call.visible_output_bytes >= 0,
             "Missing MCP byte count",
           );
-          validateReadingCutoffs(
-            call.reading_cutoffs,
-            call.items,
-            call.visible_output_bytes,
-          );
-        } else assert.equal(call.reading_cutoffs, undefined);
         assert.ok(Number.isFinite(call.latency_ms) && call.latency_ms >= 0);
       }
       if (row.status === "success") {
@@ -258,7 +246,7 @@ async function checkPilot(name, report, candidateCommit) {
         current && row.status === "success"
           ? additionalPilotScores(pilot, task, row.calls)
           : {};
-      for (const key of ["reading_budget", "original", "evidence_roles"])
+      for (const key of ["original", "evidence_roles"])
         assert.deepEqual(
           row[key],
           extra[key],

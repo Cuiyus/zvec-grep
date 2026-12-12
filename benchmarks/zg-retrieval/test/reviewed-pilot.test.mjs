@@ -35,14 +35,12 @@ async function fixture(name) {
             },
           ]
         : [];
-      const ends = items.map(() => 2);
       const calls = [1, 2, 3, 4, 5].map((repetition) => ({
         repetition,
         status: "success",
         latency_ms: 1,
         items,
-        reading_cutoffs: { 32768: ends, 65536: ends },
-        visible_output_bytes: 100,
+        visible_output_bytes: repetition * 20 * 1024,
       }));
       return {
         task_id: task.id,
@@ -53,7 +51,7 @@ async function fixture(name) {
         items,
         status: "success",
         ...(entry.dispute ? { dispute: entry.dispute } : {}),
-        output_bytes: 100,
+        output_bytes: calls[4].visible_output_bytes,
         group_integrity: "verified",
         file: scoreFileRetrieval(items, targets, { exactPaths: true }),
         ndcg: scoreNdcg(items, targets, { exactPaths: true }),
@@ -68,7 +66,6 @@ async function fixture(name) {
   );
   return {
     schema_version: 4,
-    reading_budget_version: 1,
     quality_aggregation: "mean_of_five",
     protocol: PILOT_PROTOCOL,
     preview: "full",
@@ -95,9 +92,9 @@ test("Quarry runs all 20 questions and excludes disputes only in reviewed means"
   for (const row of report.summary) {
     assert.equal(row.completed, 20);
     assert.equal(row.qa_retrieval.planned_tasks, 18);
+    assert.equal(row.measurements.output_bytes_mean, 100 * 1024);
     assert.equal(
-      row.qa_retrieval.diagnostic.entity.metric_task_counts
-        .entity_recall_at_10_32kib,
+      row.qa_retrieval.diagnostic.entity.metric_task_counts.recall_at_10,
       18,
     );
     assert.equal(row.metrics.file_hit_at_1, 0);
@@ -120,14 +117,14 @@ test("Quarry runs all 20 questions and excludes disputes only in reviewed means"
     tasks.find((t) => t.id === row.task_id).excludedReason,
     row.dispute,
   );
-  row.calls[0].reading_cutoffs[32768] = [];
-  assert.match((await check()).error, /reading prefix/);
-  row.calls[0].reading_cutoffs[32768] = [2];
+  delete row.calls[0].visible_output_bytes;
+  assert.match((await check()).error, /Missing MCP byte count/);
+  row.calls[0].visible_output_bytes = 20 * 1024;
   delete row.dispute;
   assert.match((await check()).error, /Changed dispute/);
 });
 
-test("combined report rechecks corrected, historical, budget and support scores", async () => {
+test("combined report rechecks corrected, historical and support scores", async () => {
   const report = await fixture("duretrieval");
   const check = async () =>
     (await buildCombined({ duretrieval: report, candidateCommit })).pilots
@@ -135,7 +132,7 @@ test("combined report rechecks corrected, historical, budget and support scores"
   const result = await check();
   assert.equal(result.status, "success", result.error);
   const row = report.rows.find((row) => row.evidence_roles);
-  for (const key of ["original", "reading_budget", "evidence_roles"]) {
+  for (const key of ["original", "evidence_roles"]) {
     const saved = row[key];
     delete row[key];
     assert.match((await check()).error, new RegExp("Changed " + key));
