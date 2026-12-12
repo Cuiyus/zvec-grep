@@ -1,0 +1,49 @@
+name: Lexical native FTS
+on:
+  push:
+    branches: [dev/fts-lexical-508]
+    paths: ['.github/workflows/lexical-native.yml']
+permissions:
+  contents: read
+env:
+  ZVEC_SHA: d06d8cf68e1b897929d5be1ab83a201be1e7bc9a
+jobs:
+  native:
+    if: github.repository == 'Cuiyus/zvec-grep'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: Cuiyus/zvec
+          ref: ${{ env.ZVEC_SHA }}
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: linux-x64-lexical
+          max-size: 800M
+      - name: Build the C API and focused FTS tests
+        run: |
+          test "$(git rev-parse HEAD)" = "$ZVEC_SHA"
+          python -m pip install cmake==3.30.0 ninja==1.11.1
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_PYTHON_BINDINGS=OFF -DBUILD_C_BINDINGS=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build --parallel "$(nproc)" --target zvec_c_api \
+            code_token_filter_test stemmer_token_filter_test fts_query_test
+          ctest --test-dir build --output-on-failure --no-tests=error \
+            -R '^(code_token_filter_test|stemmer_token_filter_test|fts_query_test)$'
+          mkdir sdk
+          cp -L "$(find build -name libzvec_c_api.so -print -quit)" sdk/
+          echo "$ZVEC_SHA" > sdk/commit
+          (cd sdk && sha256sum libzvec_c_api.so | tee SHA256SUMS)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lexical-native
+          path: sdk/
+          retention-days: 14
+          if-no-files-found: error
