@@ -14,7 +14,10 @@ const MODES = ["hybrid", "fts", "vector"];
 
 export async function loadPilot(
   name,
-  { embedding = process.env.RETRIEVAL_EMBEDDING ?? "local" } = {},
+  {
+    embedding = process.env.RETRIEVAL_EMBEDDING ?? "local",
+    reviewedGoldId,
+  } = {},
 ) {
   assert.ok(Object.hasOwn(PILOT_SUITES, name), `unknown pilot: ${name}`);
   const config = PILOT_SUITES[name];
@@ -63,7 +66,7 @@ export async function loadPilot(
     name,
     config,
     lock,
-    gold: await loadPilotGold(name, lock, lockBytes),
+    gold: await loadPilotGold(name, lock, lockBytes, reviewedGoldId),
     model: embeddingModel(lock.model, embedding),
     modes: MODES,
   };

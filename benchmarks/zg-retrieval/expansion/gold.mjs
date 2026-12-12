@@ -168,7 +168,7 @@ export function validatePilotGold(gold, lock, lockBytes, revisedSources) {
 
 const nameIsScifact = (id) => id.startsWith("scifact/");
 
-export async function loadPilotGold(name, lock, lockBytes) {
+export async function loadPilotGold(name, lock, lockBytes, reviewedGoldId) {
   const bytes = await readFile(join(goldDirectory, `${name}.json`));
   const gold = JSON.parse(bytes);
   validatePilotGold(gold, lock, lockBytes);
@@ -181,23 +181,37 @@ export async function loadPilotGold(name, lock, lockBytes) {
   };
   const config = PILOT_SUITES_BY_ID[lock.suite];
   if (!config.baseGoldVersion) return base;
-  // The correction file binds the original Gold, which in turn binds the lock.
-  const patchBytes = await readFile(
-    join(goldDirectory, `corrections-${name}-v${config.goldVersion}.json`),
-  );
-  const { tasks, revisedSources } = applyCorrections(
-    base,
-    lock,
-    JSON.parse(patchBytes),
-    config.goldVersion,
-  );
-  validatePilotGold({ ...gold, tasks }, lock, lockBytes, revisedSources);
+  // Each patch pins the previous version. Report IDs can select a historical
+  // revision, but only the trusted suite config determines which files to load.
+  let current = base;
+  for (
+    let version = config.baseGoldVersion + 1;
+    version <= config.goldVersion;
+    version++
+  ) {
+    const patchBytes = await readFile(
+      join(goldDirectory, `corrections-${name}-v${version}.json`),
+    );
+    const { tasks, revisedSources } = applyCorrections(
+      current,
+      lock,
+      JSON.parse(patchBytes),
+      version,
+    );
+    validatePilotGold({ ...gold, tasks }, lock, lockBytes, revisedSources);
+    current = {
+      identity: {
+        id: `${lock.suite}-entity-v${version}`,
+        sha256: sha256(patchBytes),
+      },
+      tasks,
+      revisedSources,
+    };
+    if (current.identity.id === reviewedGoldId) break;
+  }
   return {
-    identity: {
-      id: `${lock.suite}-entity-v${config.goldVersion}`,
-      sha256: sha256(patchBytes),
-    },
-    tasks,
+    identity: current.identity,
+    tasks: current.tasks,
     originalIdentity: base.identity,
     originalTasks: base.tasks,
   };

@@ -370,7 +370,7 @@ export function markdownCiSummary(result) {
       result.rows[0]?.expected_questions,
     ),
     ...evidenceMarkdown(result.tasks),
-    ...goldStagesMarkdown(result.gold_stages),
+    ...goldStagesMarkdown(result),
   );
   if (result.tasks?.length) {
     lines.push(

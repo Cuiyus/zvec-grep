@@ -18,26 +18,34 @@ import {
 const source = (path) =>
   readFile(new URL(`../expansion/${path}.json`, import.meta.url));
 const quarry = await loadPilot("quarry", { embedding: "local" });
+const quarryV2 = await loadPilot("quarry", {
+  reviewedGoldId: "quarry20-entity-v2",
+});
 const du = await loadPilot("duretrieval", { embedding: "local" });
 
 function score(entry, target, end_byte = target.end_byte) {
-  const { path, start_line, end_line, start_byte } = target;
-  const item = {
-    rank: 1,
-    path,
-    range: { kind: "text", start_line, end_line },
-    source_bytes: { start_byte, end_byte },
-  };
+  return scoreTargets(entry, [{ ...target, end_byte }]);
+}
+
+function scoreTargets(entry, targets) {
+  const items = targets.map(
+    ({ path, start_line, end_line, start_byte, end_byte }, index) => ({
+      rank: index + 1,
+      path,
+      range: { kind: "text", start_line, end_line },
+      source_bytes: { start_byte, end_byte },
+    }),
+  );
   const calls = [1, 2, 3, 4, 5].map((repetition) => ({
     repetition,
     status: "success",
-    items: [item],
+    items,
   }));
   return summarizePilotEntity(calls, entry);
 }
 
 test("v2 corrections bind the original Gold and preserve upstream labels", async () => {
-  for (const { name, lock, gold } of [quarry, du]) {
+  for (const { name, lock, gold } of [quarryV2, du]) {
     const original = await source(`gold/${name}`);
     const patch = await source(`gold/corrections-${name}-v2`);
     assert.deepEqual(lock, JSON.parse(await source(`data/${lock.suite}`)));
@@ -56,15 +64,96 @@ test("v2 corrections bind the original Gold and preserve upstream labels", async
   }
 });
 
-test("Quarry adds missing declarations and scores the requested error class", () => {
+test("Quarry v3 pins v2 and changes only questions 2 and 3", async () => {
+  const { lock, gold } = quarry;
+  const patch = await source("gold/corrections-quarry-v3");
+  assert.deepEqual(gold.identity, {
+    id: "quarry20-entity-v3",
+    sha256: sha256(patch),
+  });
+  assert.equal(
+    JSON.parse(patch).base_gold_sha256,
+    quarryV2.gold.identity.sha256,
+  );
+  assert.deepEqual(gold.originalTasks, quarryV2.gold.originalTasks);
+  assert.deepEqual(gold.originalIdentity, quarryV2.gold.originalIdentity);
+  for (const [index, task] of lock.tasks.entries()) {
+    if (![1, 2].includes(index))
+      assert.deepEqual(gold.tasks[task.id], quarryV2.gold.tasks[task.id]);
+  }
+  const entries = Object.values(gold.tasks);
+  assert.equal(entries.flatMap((entry) => entry.targets).length, 105);
+  assert.equal(
+    entries.filter((entry) => !entry.dispute).flatMap((entry) => entry.targets)
+      .length,
+    102,
+  );
+});
+
+test("Quarry #2 includes the stored dial callback as well as its declaration and wiring", () => {
+  const id = quarry.lock.tasks[1].id;
+  const entry = quarry.gold.tasks[id];
+  const previous = quarryV2.gold.tasks[id];
+  assert.equal(previous.targets.length, 4);
+  const declaration = previous.targets.at(-1);
+  assert.equal(declaration.symbol, "RoundTripper.Dial");
+  assert.deepEqual([declaration.start_line, declaration.end_line], [44, 47]);
+  assert.deepEqual(entry.targets.slice(0, -1), previous.targets);
+  assert.deepEqual(entry.files, previous.files);
+  const field = entry.targets.at(-1);
+  assert.equal(field.path, "http3/client.go");
+  assert.equal(field.symbol, "client.dialer");
+  assert.deepEqual(
+    [field.start_line, field.end_line, field.start_byte, field.end_byte],
+    [40, 40, 758, 857],
+  );
+  assert.equal(
+    field.sha256,
+    sha256(
+      "dialer       func(network, addr string, tlsCfg *tls.Config, cfg *quic.Config) (quic.Session, error)",
+    ),
+  );
+  assert.equal(score(previous, field).entity.hit_at_1, 0);
+  assert.equal(score(entry, field).entity.recall_at_10, 1 / 5);
+  assert.equal(score(entry, field, field.end_byte - 1).entity.hit_at_1, 0);
+});
+
+test("Quarry #3 scores the two public API comments, never implementation functions alone", () => {
+  const task = quarry.lock.tasks[2];
+  const published = quarry.gold.originalTasks[task.id];
+  const entry = quarry.gold.tasks[task.id];
+  assert.deepEqual(targetsForTask(quarry, task), [
+    { path: "http3/roundtrip.go" },
+  ]);
+  assert.deepEqual(
+    entry.targets.map((t) => [t.symbol, t.start_line, t.end_line]),
+    [
+      ["RoundTripper", 22, 23],
+      ["RoundTripper.Dial", 49, 52],
+    ],
+  );
+  assert.equal(published.targets.length, 7);
+  assert.equal(
+    scoreTargets(published, published.targets).entity.recall_at_10,
+    1,
+  );
+  assert.equal(scoreTargets(entry, published.targets).entity.recall_at_10, 0);
+  const writer = published.targets.find(
+    (t) => t.path === "http3/request_writer.go",
+  );
+  const miss = score(entry, writer);
+  assert.equal(miss.file.hit_at_1, 0);
+  assert.equal(miss.entity.hit_at_1, 0);
+  assert.equal(miss.entity.rr_at_10, 0);
+  const [type, dial] = entry.targets;
+  assert.equal(score(entry, dial).entity.recall_at_10, 0.5);
+  assert.equal(scoreTargets(entry, [type, dial]).entity.recall_at_10, 1);
+  assert.equal(scoreTargets(entry, [writer, type, dial]).entity.rr_at_10, 0.5);
+});
+
+test("Quarry scores the requested error class and preserves disputed labels", () => {
   const { lock, gold } = quarry;
   const revised = lock.tasks.map((task) => gold.tasks[task.id]);
-  const lines = ({ start_line, end_line }) => [start_line, end_line];
-  assert.deepEqual(lines(revised[1].targets.at(-1)), [44, 47]);
-  assert.deepEqual(revised[2].targets.slice(-2).map(lines), [
-    [22, 23],
-    [49, 52],
-  ]);
   const error = lock.tasks[14];
   const old = gold.originalTasks[error.id];
   assert.deepEqual(originalTargetsForTask(quarry, error), [

@@ -39,7 +39,10 @@ import {
 } from "./run.mjs";
 
 async function checkPilot(name, report, candidateCommit) {
-  const pilot = await loadPilot(name);
+  const pilot = await loadPilot(name, {
+    reviewedGoldId:
+      report?.schema_version === 4 ? report.qa_gold?.id : undefined,
+  });
   if (!report)
     return {
       status: "unavailable",
@@ -236,6 +239,7 @@ async function checkPilot(name, report, candidateCommit) {
           assert.deepEqual(
             row.qa_quality_mean,
             summarizePilotEntity(row.calls, entry),
+            `QA scores differ from Gold for ${row.task_id}/${row.mode}`,
           );
       } else {
         assert.equal(row.status, "failed");

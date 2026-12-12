@@ -492,7 +492,9 @@ export function markdownVersionComparison(result, { traceUrl } = {}) {
         `### ${title}`,
         "",
         ...(suite === "quarry" &&
-        result.pilot_qa_gold?.quarry?.id === "quarry20-entity-v2"
+        ["quarry20-entity-v2", "quarry20-entity-v3"].includes(
+          result.pilot_qa_gold?.quarry?.id,
+        )
           ? [
               "20 queries run. File and Entity means exclude #5 and #19 because the pinned code does not establish their premises (18/20).",
               "",

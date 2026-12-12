@@ -380,7 +380,7 @@ export function markdownPilotReport(report) {
       "",
       "### Published labels vs. reviewed labels",
       "",
-      "Published scores use the original paths, suffix matching and all queries. Reviewed scores use exact paths and omit disputed questions from quality means. Completion and latency cover all queries.",
+      `Published scores use \`${report.original_qa_gold.id}\`, suffix matching and all queries. Reviewed scores use \`${report.qa_gold.id}\`, exact paths and omit disputed questions from quality means. Completion and latency cover all queries.`,
       "",
       "| Mode | Labels | Queries scored | File Hit@1 | Entity Hit@1 | Entity Recall@10 |",
       "| --- | --- | ---: | ---: | ---: | ---: |",
@@ -481,7 +481,7 @@ export function markdownPilotReport(report) {
         `- \`${String(failure.task_id).replaceAll("`", "")}\`: ${String(failure.reason).replaceAll(/\r?\n/g, " ")}`,
       );
   }
-  lines.push(...goldStagesMarkdown(report.gold_stages));
+  lines.push(...goldStagesMarkdown(report));
   return `${lines.join("\n")}\n`;
 }
 
@@ -1033,7 +1033,7 @@ export async function main(args = process.argv.slice(2)) {
         );
       }
     }
-    report.gold_stages = await writeGoldStages(output, calls);
+    report.gold_stages = await writeGoldStages(output, calls, report.qa_gold);
   }
   await writeReport(output, report, pilot);
   console.log(`Report: ${join(output, "report.md")}`);

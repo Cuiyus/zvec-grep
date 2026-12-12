@@ -23,11 +23,11 @@ export function applyCorrections(base, lock, patch, version) {
   );
   assert.ok(Object.keys(patch.tasks).length, "Empty corrections");
   const tasks = { ...base.tasks };
-  const revisedSources = new Map();
+  const revisedSources = new Map(base.revisedSources);
   for (const [id, change] of Object.entries(patch.tasks)) {
     const task = lock.tasks.find((row) => row.id === id);
     assert.ok(task, `Unknown correction task: ${id}`);
-    const sources = labelSources(task);
+    const sources = new Map(revisedSources.get(id) ?? labelSources(task));
     revisedSources.set(id, sources);
     const entry = structuredClone(base.tasks[id]);
     tasks[id] = entry;
@@ -50,17 +50,19 @@ export function applyCorrections(base, lock, patch, version) {
     if (reject || unresolve) {
       const { source_id, reason } = reject ?? unresolve;
       assert.ok(typeof reason === "string" && reason.trim());
-      const index = entry.targets.findIndex((t) => t.source_id === source_id);
-      assert.ok(index >= 0, `Missing correction target: ${source_id}`);
-      const [removed] = entry.targets.splice(index, 1);
-      if (reject) {
+      if (reject)
         assert.ok(task.positive_units && !unresolve, "Cannot reject a qrel");
-        sources.delete(source_id);
-        if (![...sources.values()].some((s) => s.path === removed.path))
-          entry.files = entry.files.filter((f) => f.path !== removed.path);
-      } else {
-        // Keep the upstream File judgment even without a verified answer.
-        entry.unresolved.push({ source_id, reason });
+      const ids = reject?.source_ids ?? [source_id];
+      assert.ok(Array.isArray(ids) && ids.length, "Empty correction targets");
+      for (const targetId of ids) {
+        const index = entry.targets.findIndex((t) => t.source_id === targetId);
+        assert.ok(index >= 0, `Missing correction target: ${targetId}`);
+        entry.targets.splice(index, 1);
+        if (reject) sources.delete(targetId);
+        else {
+          // Keep the upstream File judgment even without a verified answer.
+          entry.unresolved.push({ source_id: targetId, reason });
+        }
       }
     }
     for (const target of add_targets) {
@@ -78,6 +80,10 @@ export function applyCorrections(base, lock, patch, version) {
         );
       }
       sources.set(source_id, { path });
+    }
+    if (reject) {
+      const paths = new Set([...sources.values()].map((s) => s.path));
+      entry.files = entry.files.filter((f) => paths.has(f.path));
     }
     entry.files.push(...add_files);
     entry.targets.push(...add_targets);

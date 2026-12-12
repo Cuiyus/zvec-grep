@@ -17,8 +17,8 @@ import { buildTraceData } from "../reports/trace-data.mjs";
 
 const candidateCommit = "a".repeat(40);
 
-async function fixture(name) {
-  const pilot = await loadPilot(name);
+async function fixture(name, reviewedGoldId) {
+  const pilot = await loadPilot(name, { reviewedGoldId });
   const { lock, gold, modes } = pilot;
   const rows = lock.tasks.flatMap((task) =>
     modes.map((mode) => {
@@ -83,6 +83,18 @@ async function fixture(name) {
   };
 }
 
+test("Quarry v2 reports retain their original scoring and cannot be relabeled as v3", async () => {
+  const report = await fixture("quarry", "quarry20-entity-v2");
+  assert.match(markdownPilotReport(report), /quarry20-entity-v2/);
+  const check = async () =>
+    (await buildCombined({ quarry: report, candidateCommit })).pilots.quarry;
+  assert.equal((await check()).status, "success");
+  report.qa_gold.sha256 = "0".repeat(64);
+  assert.match((await check()).error, /Pilot Gold changed/);
+  report.qa_gold = (await loadPilot("quarry")).gold.identity;
+  assert.match((await check()).error, /QA scores differ from Gold/);
+});
+
 test("Quarry runs all 20 questions and excludes disputes only in reviewed means", async () => {
   const report = await fixture("quarry");
   const check = async () =>
@@ -102,6 +114,7 @@ test("Quarry runs all 20 questions and excludes disputes only in reviewed means"
     assert.equal(row.original.qa_retrieval.planned_tasks, 20);
   }
   const markdown = markdownPilotReport(report);
+  assert.match(markdown, /quarry20-entity-v3/);
   assert.match(markdown, /Disputed \(excluded\)/);
   assert.match(markdown, /Reviewed \| 18\/20/);
   const row = report.rows.find((row) => row.dispute);

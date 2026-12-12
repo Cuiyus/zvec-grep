@@ -470,7 +470,7 @@ export function validateComparison(
             assert.equal(
               diagnostic[side]?.eligible_tasks,
               18,
-              "Quarry v2 requires 18 undisputed questions",
+              "Reviewed Quarry scores require 18 undisputed questions",
             );
         if (suite === "aacr")
           assert.ok(

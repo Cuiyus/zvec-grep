@@ -66,7 +66,7 @@ export const PILOT_SUITES = {
   quarry: {
     suite: "quarry20",
     baseGoldVersion: 1,
-    goldVersion: 2,
+    goldVersion: 3,
     lockFile: "quarry20.json",
     legacyNote:
       "Quarry projects original preimage functions to files. These are pilot file metrics, not the official Quarry function recall.",
@@ -90,7 +90,7 @@ export const PILOT_SUITES = {
       title: "Quarry / eight languages (preimage)",
       overview: "Quarry / eight languages",
       note: [
-        "Quarry Gold v2 includes reviewed declarations, comments and error handling.",
+        "Quarry Gold includes reviewed declarations, comments and error handling.",
         "These are pilot file metrics, not the official Quarry function recall.",
       ].join(" "),
     },

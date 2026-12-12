@@ -17,12 +17,27 @@ const meanWithin = (count, maximum) =>
 const displayCount = (count) => Number(count.toFixed(6));
 
 // Validate coverage before rendering stage reports.
-export function validateGoldStageSummary(summary) {
+export function validateGoldStageSummary(summary, report) {
   assert.equal(
     summary?.version,
     2,
     "Unsupported Gold stage summary; rebuild from per-call evidence",
   );
+  // Earlier reports had no Gold identity in their stage data. Schema 4
+  // pilots can change evidence ranges without changing the target ID.
+  if (
+    report &&
+    (report.schema_version === 4 ||
+      summary.qa_gold !== undefined ||
+      report.gold_stages?.qa_gold !== undefined)
+  ) {
+    assert.ok(report.qa_gold, "Missing report Gold identity");
+    assert.deepEqual(
+      summary.qa_gold,
+      report.qa_gold,
+      "Stage Gold identity missing or different from the report",
+    );
+  }
   const { calls, observed_calls, invalid_calls, groups } = summary;
   assert.ok(countWithin(calls), "Invalid Gold stage call count");
   assert.ok(
@@ -77,8 +92,8 @@ export function validateGoldStageSummary(summary) {
   };
 }
 
-export async function writeGoldStages(directory, calls) {
-  const summary = summarizeGoldStages(calls);
+export async function writeGoldStages(directory, calls, qaGold) {
+  const summary = { ...summarizeGoldStages(calls), qa_gold: qaGold };
   await writeJson(join(directory, "gold-stages.json"), { summary, calls });
   return summary;
 }
@@ -99,9 +114,20 @@ export function goldStageCaptureWarning(summary) {
   return `⚠️ Stage capture incomplete: **${observed_calls}/${calls}** verified, **${invalid_calls}** invalid, **${unobserved}** unobserved. Unverified stage coverage is unknown. Retrieval quality results are reported separately.`;
 }
 
-export function goldStagesMarkdown(summary) {
+export function goldStagesMarkdown(report) {
+  const summary = report.gold_stages;
   if (!summary) return [];
-  validateGoldStageSummary(summary);
+  try {
+    validateGoldStageSummary(summary, report);
+  } catch {
+    return [
+      "",
+      "### Gold coverage by retrieval stage",
+      "",
+      "N/A — The stage summary is invalid or belongs to different Gold.",
+      "",
+    ];
+  }
   const captureWarning = goldStageCaptureWarning(summary);
   const lines = [
     "",
